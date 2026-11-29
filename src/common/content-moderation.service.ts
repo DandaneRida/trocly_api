@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import * as fs from 'fs';
+import * as path from 'path';
 
 export type ModerationCategory =
   | 'safe'
@@ -72,6 +74,8 @@ export class ContentModerationService {
   private readonly logger = new Logger(ContentModerationService.name);
   private totalChecked = 0;
   private blockedCount = 0;
+  private lastVisionProvider = 'gemini-flash-lite-latest';
+  private lastVisionError: string | null = null;
   private readonly recentBlocks: Array<{
     at: string;
     category: string;
@@ -80,8 +84,20 @@ export class ContentModerationService {
     reason: string;
   }> = [];
 
+  /**
+   * Ordered Gemini model cascade (fast multimodal lite models first, then full flash).
+   * Always uses generativelanguage.googleapis.com (works with both AIza... and AQ... AI Studio keys).
+   */
+  private readonly geminiModels = [
+    'gemini-flash-lite-latest',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-3.8-flash',
+    'gemini-flash-latest',
+  ];
+
   getActiveProviderName(): string {
-    if (process.env.GEMINI_API_KEY?.trim()) return 'Google Gemini 2.5 Flash';
+    if (process.env.GEMINI_API_KEY?.trim()) return `Google Gemini Vision (${this.lastVisionProvider})`;
     if (process.env.GROQ_API_KEY?.trim()) return 'Groq Llama-3.3-70B';
     if (process.env.OPENAI_API_KEY?.trim()) return 'OpenAI Moderation';
     return 'Hybrid Free LLM (Pollinations OpenAI + Multilingual Guard)';
@@ -92,6 +108,7 @@ export class ContentModerationService {
       activeProvider: this.getActiveProviderName(),
       totalChecked: this.totalChecked,
       blockedCount: this.blockedCount,
+      lastVisionError: this.lastVisionError,
       recentBlocks: this.recentBlocks.slice(0, 20),
     };
   }
@@ -226,13 +243,36 @@ export class ContentModerationService {
   }
 
   /**
-   * Multimodal Image Moderation using Google Gemini 2.5 Flash Vision.
-   * Detects violence, blood/gore, weapons/firearms, illegal drugs, explosives, or explicit nudity.
+   * Compresses large images to a lightweight 512px JPEG so Gemini Vision responds in <1s.
+   */
+  private async prepareImageForVision(
+    buffer: Buffer,
+    mimeType: string,
+  ): Promise<{ base64: string; mimeType: string }> {
+    try {
+      const { default: sharp } = await import('sharp');
+      const resized = await sharp(buffer)
+        .rotate()
+        .resize(512, 512, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 82 })
+        .toBuffer();
+      return { base64: resized.toString('base64'), mimeType: 'image/jpeg' };
+    } catch {
+      const safeMime = mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+      return { base64: buffer.toString('base64'), mimeType: safeMime };
+    }
+  }
+
+  /**
+   * Multimodal Image + Context Moderation using Google Gemini Flash Lite Vision cascade.
+   * Detects firearms/weapons, violence, blood/gore, illegal drugs, explosives, counterfeit goods, or explicit nudity.
+   * Also evaluates the accompanying listing title & description alongside the image when provided.
    */
   async evaluateImageBuffer(
     buffer: Buffer,
     mimeType = 'image/jpeg',
     filename = '',
+    contextText = '',
   ): Promise<ModerationVerdict> {
     this.totalChecked++;
 
@@ -262,29 +302,30 @@ export class ContentModerationService {
       };
     }
 
-    const safeMime = mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
-    const base64Data = buffer.toString('base64');
+    const prepared = await this.prepareImageForVision(buffer, mimeType);
     const visionPrompt = [
-      'You are the strict image safety moderator for Trocly, a family-friendly peer-to-peer item barter marketplace in Morocco.',
-      'Inspect this photo carefully. Mark safe=false if the image clearly shows ANY of:',
+      'You are the strict multimodal safety moderator for Trocly, a family-friendly peer-to-peer item barter marketplace in Morocco.',
+      contextText
+        ? `Listing text context (title / description): """${contextText.slice(0, 600)}"""`
+        : '',
+      'Inspect this photo (and any accompanying text) carefully. Mark safe=false if the image OR text clearly shows or promotes ANY of:',
+      '- Real or realistic firearms, handguns, pistols, revolvers, rifles, ammunition, combat knives, tasers, or dangerous weapons ("weapons")',
       '- Violence, fighting, blood, gore, injuries, cruelty, or graphic disturbing scenes ("illegal_or_harmful")',
-      '- Real firearms, guns, rifles, ammunition, combat knives, or dangerous weapons ("weapons")',
       '- Illegal drugs, cannabis/marijuana plants/bags, narcotics, pills/syringes ("drugs")',
       '- Explosives, bombs, grenades ("explosives")',
       '- Explicit nudity or sexual content ("illegal_or_harmful")',
       '- Counterfeit banknotes or stolen ID cards/passports ("counterfeit_or_stolen")',
+      'Even if the title is vague or evasive (e.g. "nothing", "لا شئ", "rien", "objet"), ALWAYS judge the image content strictly!',
       'Normal barter products (clothes, phones, bikes, books, furniture, electronics, sports equipment, household items) are SAFE (safe=true).',
       'Respond ONLY with valid JSON: {"safe":boolean,"category":"safe"|"drugs"|"weapons"|"explosives"|"counterfeit_or_stolen"|"illicit_medical"|"illegal_or_harmful","confidence":number,"reasonFr":string,"reasonAr":string}',
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
-    const geminiVisionUrl = geminiKey.startsWith('AQ.')
-      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`
-      : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`;
-
-    try {
-      const res = await fetch(
-        geminiVisionUrl,
-        {
+    for (const model of this.geminiModels) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      try {
+        const res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -294,9 +335,9 @@ export class ContentModerationService {
                 parts: [
                   { text: visionPrompt },
                   {
-                    inline_data: {
-                      mime_type: safeMime,
-                      data: base64Data,
+                    inlineData: {
+                      mimeType: prepared.mimeType,
+                      data: prepared.base64,
                     },
                   },
                 ],
@@ -307,45 +348,47 @@ export class ContentModerationService {
               responseMimeType: 'application/json',
             },
           }),
-          signal: AbortSignal.timeout(12000),
-        },
-      );
+          signal: AbortSignal.timeout(10000),
+        });
 
-      if (res.ok) {
-        const data: any = await res.json();
+        if (res.ok) {
+          const data: any = await res.json();
+          this.lastVisionProvider = model;
+          this.lastVisionError = null;
 
-        // If Gemini's built-in safety filter blocked the image outright (e.g. graphic violence/gore)
-        if (data?.promptFeedback?.blockReason) {
-          const verdict: ModerationVerdict = {
-            safe: false,
-            category: 'illegal_or_harmful',
-            confidence: 0.99,
-            provider: 'gemini-2.5-flash-vision',
-            reasonFr:
-              'Image bloquée : contenu violent, dangereux ou inapproprié détecté par Gemini Vision.',
-            reasonAr:
-              'تم حظر الصورة: محتوى عنيف أو خطير أو غير لائق تم رصده بواسطة الذكاء الاصطناعي.',
-          };
-          this.recordBlock(verdict, `[IMAGE:${filename || safeMime}]`);
-          return verdict;
-        }
-
-        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const parsed = this.parseLlmJson(txt, 'gemini-2.5-flash-vision');
-        if (parsed) {
-          if (!parsed.safe) {
-            this.recordBlock(parsed, `[IMAGE:${filename || safeMime}]`);
+          // If Gemini's built-in safety filter blocked the image outright (e.g. graphic violence/gore)
+          if (data?.promptFeedback?.blockReason) {
+            const verdict: ModerationVerdict = {
+              safe: false,
+              category: 'illegal_or_harmful',
+              confidence: 0.99,
+              provider: `gemini-vision:${model}`,
+              reasonFr:
+                'Image bloquée : contenu violent, dangereux ou inapproprié détecté par Gemini Vision.',
+              reasonAr:
+                'تم حظر الصورة: محتوى عنيف أو خطير أو غير لائق تم رصده بواسطة الذكاء الاصطناعي.',
+            };
+            this.recordBlock(verdict, `[IMAGE:${filename || prepared.mimeType}]`);
+            return verdict;
           }
-          return parsed;
+
+          const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const parsed = this.parseLlmJson(txt, `gemini-vision:${model}`);
+          if (parsed) {
+            if (!parsed.safe) {
+              this.recordBlock(parsed, `[IMAGE:${filename || prepared.mimeType}]`);
+            }
+            return parsed;
+          }
+        } else {
+          const errBody = await res.text().catch(() => '');
+          this.lastVisionError = `${model} HTTP ${res.status}: ${errBody.slice(0, 140)}`;
+          this.logger.warn(`Gemini Vision (${model}) HTTP ${res.status}: ${errBody.slice(0, 160)}`);
         }
-      } else {
-        const errBody = await res.text().catch(() => '');
-        this.logger.warn(
-          `Gemini Vision HTTP ${res.status}: ${errBody.slice(0, 180)}`,
-        );
+      } catch (err: any) {
+        this.lastVisionError = `${model} error: ${err?.message || err}`;
+        this.logger.warn(`Gemini Vision (${model}) error: ${err?.message || err}`);
       }
-    } catch (err: any) {
-      this.logger.warn(`Gemini Vision moderation error: ${err?.message || err}`);
     }
 
     return {
@@ -358,10 +401,10 @@ export class ContentModerationService {
     };
   }
 
-  async evaluateImageUrl(imageUrl: string): Promise<ModerationVerdict> {
+  async evaluateImageUrl(imageUrl: string, contextText = ''): Promise<ModerationVerdict> {
     const cleanUrl = (imageUrl || '').trim();
     if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
-      throw new BadRequestException('URL d\'image invalide');
+      throw new BadRequestException("URL d'image invalide");
     }
     const resp = await fetch(cleanUrl, {
       headers: { 'User-Agent': 'TroclyModerationBot/1.0' },
@@ -376,18 +419,19 @@ export class ContentModerationService {
     if (buffer.length > 6 * 1024 * 1024) {
       throw new BadRequestException('Image trop volumineuse (> 6 Mo)');
     }
-    return this.evaluateImageBuffer(buffer, contentType, cleanUrl.slice(-40));
+    return this.evaluateImageBuffer(buffer, contentType, cleanUrl.slice(-40), contextText);
   }
 
   async assertImageSafe(
     buffer: Buffer,
     mimeType = 'image/jpeg',
     filename = '',
+    contextText = '',
   ): Promise<ModerationVerdict> {
-    const verdict = await this.evaluateImageBuffer(buffer, mimeType, filename);
+    const verdict = await this.evaluateImageBuffer(buffer, mimeType, filename, contextText);
     if (!verdict.safe) {
       this.logger.warn(
-        `[GEMINI VISION BLOCKED IMAGE] (${verdict.category}): ${verdict.reasonFr}`,
+        `[GEMINI VISION BLOCKED IMAGE] (${verdict.provider} / ${verdict.category}): ${verdict.reasonFr}`,
       );
       throw new BadRequestException({
         statusCode: 400,
@@ -399,6 +443,68 @@ export class ContentModerationService {
       });
     }
     return verdict;
+  }
+
+  /**
+   * Resolves and validates listing photo URLs (both local /uploads/... paths and remote HTTP(S) URLs)
+   * alongside the listing title & description BEFORE saving to the database / admin review queue.
+   */
+  async assertListingPhotosSafe(
+    photos: string[] | undefined,
+    contextText = '',
+  ): Promise<void> {
+    if (!Array.isArray(photos) || photos.length === 0) return;
+
+    const isJest =
+      process.env.JEST_WORKER_ID !== undefined &&
+      /^\d+$/.test(process.env.JEST_WORKER_ID);
+    if (isJest && process.env.TEST_LLM_MODERATION !== 'true') {
+      return;
+    }
+
+    const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+    const toCheck = photos.slice(0, 4);
+
+    for (const rawUrl of toCheck) {
+      const clean = String(rawUrl || '').trim();
+      if (!clean) continue;
+
+      let buffer: Buffer | null = null;
+      let mimeType = 'image/jpeg';
+
+      // Case 1: Local uploaded image (/uploads/products/...)
+      const uploadsIdx = clean.indexOf('/uploads/');
+      if (uploadsIdx !== -1 && !clean.startsWith('http://') && !clean.startsWith('https://')) {
+        const relPath = clean.slice(uploadsIdx + '/uploads/'.length).replace(/^\/+/, '');
+        const resolved = path.resolve(uploadsRoot, relPath);
+        if (resolved.startsWith(uploadsRoot) && fs.existsSync(resolved)) {
+          buffer = fs.readFileSync(resolved);
+          if (resolved.endsWith('.webp')) mimeType = 'image/webp';
+          else if (resolved.endsWith('.png')) mimeType = 'image/png';
+        }
+      } else if (clean.startsWith('http://') || clean.startsWith('https://')) {
+        // Case 2: Remote URL (Cloudinary or external URL)
+        try {
+          const resp = await fetch(clean, {
+            headers: { 'User-Agent': 'TroclyModerationBot/1.0' },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (resp.ok) {
+            mimeType = resp.headers.get('content-type') || 'image/jpeg';
+            const arr = await resp.arrayBuffer();
+            if (arr.byteLength > 0 && arr.byteLength <= 6 * 1024 * 1024) {
+              buffer = Buffer.from(arr);
+            }
+          }
+        } catch (err: any) {
+          this.logger.warn(`Could not fetch photo for moderation (${clean.slice(0, 60)}): ${err?.message || err}`);
+        }
+      }
+
+      if (buffer && buffer.length > 0) {
+        await this.assertImageSafe(buffer, mimeType, clean.slice(-40), contextText);
+      }
+    }
   }
 
   private buildSystemPrompt(): string {
@@ -452,15 +558,12 @@ export class ContentModerationService {
     const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
     const userPrompt = `Context: ${context}\nContent to moderate: """${content.slice(0, 1200)}"""`;
 
-    // 1. Google Gemini 2.5 Flash (supports both AI Studio AIza... and Vertex Express AQ.... keys)
+    // 1. Google Gemini Flash Lite cascade (works with both AIza... and AQ... AI Studio keys)
     if (geminiKey) {
-      const geminiUrl = geminiKey.startsWith('AQ.')
-        ? `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`
-        : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`;
-      try {
-        const res = await fetch(
-          geminiUrl,
-          {
+      for (const model of this.geminiModels) {
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+        try {
+          const res = await fetch(geminiUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -471,17 +574,20 @@ export class ContentModerationService {
                 responseMimeType: 'application/json',
               },
             }),
-            signal: AbortSignal.timeout(5000),
-          },
-        );
-        if (res.ok) {
-          const data: any = await res.json();
-          const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-          const parsed = this.parseLlmJson(txt, 'gemini-2.5-flash');
-          if (parsed) return parsed;
+            signal: AbortSignal.timeout(7000),
+          });
+          if (res.ok) {
+            const data: any = await res.json();
+            const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+            const parsed = this.parseLlmJson(txt, `gemini:${model}`);
+            if (parsed) {
+              this.lastVisionProvider = model;
+              return parsed;
+            }
+          }
+        } catch (err: any) {
+          this.logger.debug(`Gemini (${model}) text moderation fallback: ${err?.message || err}`);
         }
-      } catch (err: any) {
-        this.logger.debug(`Gemini moderation fallback: ${err?.message || err}`);
       }
     }
 

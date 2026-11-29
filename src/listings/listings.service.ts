@@ -168,7 +168,7 @@ export class ListingsService implements OnModuleInit {
       ? data.attributes!.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
       : [];
 
-    // Feature 1: LLM Content Moderation BEFORE publishing/saving (blocks drugs, weapons, illegal/harmful items)
+    // Feature 1: LLM Content & Multimodal Image Moderation BEFORE saving/sending to admin review
     if (this.moderationService) {
       await this.moderationService.assertContentSafe({
         title: data.title.trim(),
@@ -177,6 +177,10 @@ export class ListingsService implements OnModuleInit {
         wishes,
         context: 'listing',
       });
+      await this.moderationService.assertListingPhotosSafe(
+        data.photos,
+        `${data.title.trim()} | ${data.description || ''} | ${data.category}`,
+      );
     }
 
     const ar = this.translationService
@@ -340,13 +344,14 @@ export class ListingsService implements OnModuleInit {
     if (data.photos !== undefined) listing.photos = data.photos;
     if (data.attributes !== undefined) listing.attributes = { ...listing.attributes, ...data.attributes };
 
-    // Feature 1: Re-validate updated listing via LLM Content Moderation
+    // Feature 1: Re-validate updated listing (text + photos) via LLM Content Moderation BEFORE saving
     if (
       this.moderationService &&
       (data.title !== undefined ||
         data.description !== undefined ||
         data.category !== undefined ||
-        data.attributes !== undefined)
+        data.attributes !== undefined ||
+        data.photos !== undefined)
     ) {
       const updatedWishes = Array.isArray(listing.attributes?.wishes)
         ? listing.attributes.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
@@ -358,6 +363,12 @@ export class ListingsService implements OnModuleInit {
         wishes: updatedWishes,
         context: 'listing',
       });
+      if (data.photos !== undefined || data.title !== undefined || data.description !== undefined) {
+        await this.moderationService.assertListingPhotosSafe(
+          listing.photos,
+          `${listing.title} | ${listing.description || ''} | ${listing.category}`,
+        );
+      }
     }
 
     // Refresh Arabic translations when textual fields change

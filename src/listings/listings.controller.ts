@@ -40,16 +40,20 @@ export class ListingsController {
       mimeType?: string;
     },
   ) {
+    const contextText = [body?.title, body?.description, body?.category]
+      .filter(Boolean)
+      .join(' | ');
     if (body?.imageBase64) {
       const buf = Buffer.from(body.imageBase64, 'base64');
       return this.moderationService.evaluateImageBuffer(
         buf,
         body.mimeType || 'image/jpeg',
         'preview-image',
+        contextText,
       );
     }
     if (body?.imageUrl) {
-      return this.moderationService.evaluateImageUrl(body.imageUrl);
+      return this.moderationService.evaluateImageUrl(body.imageUrl, contextText);
     }
     return this.moderationService.evaluateContent({
       title: body?.title,
