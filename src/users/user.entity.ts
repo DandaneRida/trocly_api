@@ -19,19 +19,19 @@ export class User {
   @Column({ unique: true, name: 'whatsapp_number' })
   whatsappNumber: string;
 
-  @Column({ unique: true, nullable: true })
+  @Column({ type: 'varchar', length: 255, unique: true, nullable: true })
   email: string | null;
 
   @Column({ name: 'password_hash', type: 'text', nullable: true })
   passwordHash: string | null;
 
-  @Column({ name: 'whatsapp_verified', default: false })
+  @Column({ name: 'whatsapp_verified', type: 'boolean', default: false })
   whatsappVerified: boolean;
 
-  @Column({ default: 'user' })
+  @Column({ type: 'varchar', length: 32, default: 'user' })
   role: string;
 
-  @Column({ name: 'is_active', default: true })
+  @Column({ name: 'is_active', type: 'boolean', default: true })
   isActive: boolean;
 
   @Column({ name: 'display_name' })
