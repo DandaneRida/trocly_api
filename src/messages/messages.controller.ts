@@ -19,9 +19,14 @@ export class MessagesController {
   constructor(private messagesService: MessagesService) {}
 
   /**
-   * C4 - Get paginated chat history for an offer
-   * GET /messages/offer/:offerId?page=1&limit=50
+   * Feature 3 - Return active external real-time chat provider configuration
+   * GET /messages/config
    */
+  @Get('config')
+  getExternalChatConfig() {
+    return this.messagesService.getExternalChatConfig();
+  }
+
   @Get('offer/:offerId')
   async getOfferMessages(
     @Param('offerId') offerId: string,
@@ -37,10 +42,6 @@ export class MessagesController {
     );
   }
 
-  /**
-   * C4 - REST fallback to send a message on an offer
-   * POST /messages/offer/:offerId
-   */
   @Post('offer/:offerId')
   async sendMessage(
     @Param('offerId') offerId: string,
@@ -54,10 +55,6 @@ export class MessagesController {
     );
   }
 
-  /**
-   * C4 - Mark messages in an offer as read
-   * PATCH /messages/offer/:offerId/read
-   */
   @Patch('offer/:offerId/read')
   async markOfferRead(@Param('offerId') offerId: string, @Request() req: any) {
     const marked = await this.messagesService.markOfferMessagesAsRead(
@@ -67,29 +64,17 @@ export class MessagesController {
     return { marked };
   }
 
-  /**
-   * Get unread messages for authenticated user
-   * GET /messages/unread
-   */
   @Get('unread')
   async getUnreadMessages(@Request() req: any) {
     return this.messagesService.getUnreadMessages(req.user.sub);
   }
 
-  /**
-   * Get unread count for authenticated user
-   * GET /messages/unread/count
-   */
   @Get('unread/count')
   async getUnreadCount(@Request() req: any) {
     const count = await this.messagesService.getUnreadCount(req.user.sub);
     return { unreadCount: count };
   }
 
-  /**
-   * Get recent conversations (offers with messages)
-   * GET /messages/conversations
-   */
   @Get('conversations')
   async getRecentConversations(
     @Request() req: any,
@@ -101,10 +86,6 @@ export class MessagesController {
     );
   }
 
-  /**
-   * Delete a message (sender only)
-   * DELETE /messages/:id
-   */
   @Delete(':id')
   async deleteMessage(@Param('id') messageId: string, @Request() req: any) {
     return this.messagesService.deleteMessage(messageId, req.user.sub);

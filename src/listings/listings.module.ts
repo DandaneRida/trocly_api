@@ -8,15 +8,18 @@ import { City } from '../cities/city.entity';
 import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { TranslationService } from '../common/translation.service';
+import { ContentModerationService } from '../common/content-moderation.service';
+import { WishlistsModule } from '../wishlists/wishlists.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Listing, User, City]),
     AuthModule,
     NotificationsModule,
+    WishlistsModule,
   ],
-  providers: [ListingsService, TranslationService],
+  providers: [ListingsService, TranslationService, ContentModerationService],
   controllers: [ListingsController],
-  exports: [ListingsService, TranslationService],
+  exports: [ListingsService, TranslationService, ContentModerationService],
 })
 export class ListingsModule {}

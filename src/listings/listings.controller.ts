@@ -14,10 +14,37 @@ import {
 import { ListingsService } from './listings.service';
 import { ListingStatus } from './listing.entity';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { ContentModerationService } from '../common/content-moderation.service';
 
 @Controller('listings')
 export class ListingsController {
-  constructor(private listingsService: ListingsService) {}
+  constructor(
+    private listingsService: ListingsService,
+    private moderationService: ContentModerationService,
+  ) {}
+
+  /**
+   * Feature 1 - Live LLM Content Moderation preview endpoint
+   * POST /listings/moderate-preview
+   */
+  @Post('moderate-preview')
+  async moderatePreview(
+    @Body()
+    body: {
+      title?: string;
+      description?: string;
+      category?: string;
+      wishes?: string[];
+    },
+  ) {
+    return this.moderationService.evaluateContent({
+      title: body?.title,
+      description: body?.description,
+      category: body?.category,
+      wishes: body?.wishes,
+      context: 'listing',
+    });
+  }
 
   /**
    * A1 - Get listings (guest or authenticated)

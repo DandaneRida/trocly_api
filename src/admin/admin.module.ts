@@ -12,6 +12,8 @@ import { City } from '../cities/city.entity';
 import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { ListingsModule } from '../listings/listings.module';
+import { MessagesModule } from '../messages/messages.module';
+import { Wishlist } from '../wishlists/wishlist.entity';
 
 @Module({
   imports: [
@@ -23,10 +25,12 @@ import { ListingsModule } from '../listings/listings.module';
       Review,
       Report,
       City,
+      Wishlist,
     ]),
     AuthModule,
     NotificationsModule,
     ListingsModule,
+    MessagesModule,
   ],
   providers: [AdminService],
   controllers: [AdminController],

@@ -4,6 +4,7 @@ import {
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
@@ -13,6 +14,7 @@ import { Listing } from '../listings/listing.entity';
 import { User } from '../users/user.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
+import { ContentModerationService } from '../common/content-moderation.service';
 
 @Injectable()
 export class OffersService implements OnModuleInit {
@@ -23,6 +25,7 @@ export class OffersService implements OnModuleInit {
     @InjectRepository(User) private userRepo: Repository<User>,
     private dataSource: DataSource,
     private notificationsService: NotificationsService,
+    @Optional() private moderationService?: ContentModerationService,
   ) {}
 
   async onModuleInit() {
@@ -94,6 +97,14 @@ export class OffersService implements OnModuleInit {
       throw new BadRequestException(
         'Vous devez sélectionner au moins un de vos objets pour proposer un échange',
       );
+    }
+
+    // Feature 1: Validate offer message with LLM Content Moderation before creating the order/offer
+    if (this.moderationService && data.message && data.message.trim().length > 0) {
+      await this.moderationService.assertContentSafe({
+        message: data.message.trim(),
+        context: 'offer',
+      });
     }
 
     const targetListing = await this.listingRepo.findOne({

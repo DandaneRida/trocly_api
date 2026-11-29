@@ -16,11 +16,14 @@ import { Meeting, MeetingStatus } from '../meetings/meeting.entity';
 import { Review } from '../reviews/review.entity';
 import { Report, ReportStatus } from '../reports/report.entity';
 import { City } from '../cities/city.entity';
+import { Wishlist } from '../wishlists/wishlist.entity';
 import { hashPassword, verifyPassword } from '../auth/auth.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
 import { ListingsService } from '../listings/listings.service';
 import { TranslationService } from '../common/translation.service';
+import { ContentModerationService } from '../common/content-moderation.service';
+import { ExternalChatService } from '../messages/external-chat.service';
 
 @Injectable()
 export class AdminService implements OnModuleInit {
@@ -32,11 +35,14 @@ export class AdminService implements OnModuleInit {
     @InjectRepository(Review) private reviewRepo: Repository<Review>,
     @InjectRepository(Report) private reportRepo: Repository<Report>,
     @InjectRepository(City) private cityRepo: Repository<City>,
+    @InjectRepository(Wishlist) private wishlistRepo: Repository<Wishlist>,
     private dataSource: DataSource,
     private jwtService: JwtService,
     private notificationsService: NotificationsService,
     private listingsService: ListingsService,
     private translationService: TranslationService,
+    private moderationService: ContentModerationService,
+    private externalChatService: ExternalChatService,
   ) {}
 
   async loginAdmin(email: string, password: string) {
@@ -718,6 +724,7 @@ export class AdminService implements OnModuleInit {
     const t0 = Date.now();
     await this.dataSource.query('SELECT 1');
     const dbLatencyMs = Date.now() - t0;
+    const wishlistsCount = await this.wishlistRepo.count().catch(() => 0);
 
     return {
       status: 'healthy',
@@ -736,6 +743,9 @@ export class AdminService implements OnModuleInit {
       cloudinaryConfigured: Boolean(
         process.env.CLOUDINARY_CLOUD_NAME || process.env.CLOUDINARY_URL,
       ),
+      llmModeration: this.moderationService.getStats(),
+      externalChat: this.externalChatService.getProviderInfo(),
+      wishlistsCount,
       uptimeSeconds: Math.round(process.uptime()),
       nodeVersion: process.version,
       timestamp: new Date().toISOString(),

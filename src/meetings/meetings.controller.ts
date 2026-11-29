@@ -3,6 +3,7 @@ import {
   Post,
   Get,
   Param,
+  Query,
   Body,
   UseGuards,
   Request,
@@ -10,17 +11,42 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { MeetingsService } from './meetings.service';
+import { OptimalMeetingService } from './optimal-meeting.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('meetings')
 @UseGuards(JwtAuthGuard)
 export class MeetingsController {
-  constructor(private meetingsService: MeetingsService) {}
+  constructor(
+    private meetingsService: MeetingsService,
+    private optimalMeetingService: OptimalMeetingService,
+  ) {}
 
   /**
-   * D1 - Propose a meeting (place + time slot)
-   * POST /meetings
+   * Feature 2 - Suggest optimal, equidistant & verified safe meeting locations between two users
+   * GET /meetings/optimal-point?offerId=...&latA=...&lngA=...
    */
+  @Get('optimal-point')
+  async suggestOptimalPoint(
+    @Request() req: any,
+    @Query('offerId') offerId?: string,
+    @Query('partnerId') partnerId?: string,
+    @Query('latA') latA?: string,
+    @Query('lngA') lngA?: string,
+    @Query('latB') latB?: string,
+    @Query('lngB') lngB?: string,
+  ) {
+    return this.optimalMeetingService.suggestOptimalPoints({
+      requesterId: req.user.sub,
+      offerId,
+      partnerId,
+      latA: latA !== undefined ? parseFloat(latA) : undefined,
+      lngA: lngA !== undefined ? parseFloat(lngA) : undefined,
+      latB: latB !== undefined ? parseFloat(latB) : undefined,
+      lngB: lngB !== undefined ? parseFloat(lngB) : undefined,
+    });
+  }
+
   @Post()
   async createMeeting(
     @Body()
@@ -46,37 +72,21 @@ export class MeetingsController {
     );
   }
 
-  /**
-   * List authenticated user's meetings
-   * GET /meetings/my-meetings
-   */
   @Get('my-meetings')
   async getMyMeetings(@Request() req: any) {
     return this.meetingsService.getMyMeetings(req.user.sub);
   }
 
-  /**
-   * List meetings for an offer
-   * GET /meetings/offer/:offerId
-   */
   @Get('offer/:offerId')
   async getOfferMeetings(@Param('offerId') offerId: string, @Request() req: any) {
     return this.meetingsService.getMeetingsByOffer(offerId, req.user.sub);
   }
 
-  /**
-   * D2 - Accept a proposed meeting and generate QR payloads
-   * POST /meetings/:id/accept
-   */
   @Post(':id/accept')
   async acceptMeeting(@Param('id') meetingId: string, @Request() req: any) {
     return this.meetingsService.acceptMeeting(meetingId, req.user.sub);
   }
 
-  /**
-   * Cancel a proposed or accepted meeting and notify partner
-   * POST /meetings/:id/cancel
-   */
   @Post(':id/cancel')
   async cancelMeeting(
     @Param('id') meetingId: string,
@@ -90,10 +100,6 @@ export class MeetingsController {
     );
   }
 
-  /**
-   * D3 - Scan partner QR code
-   * POST /meetings/qr/scan
-   */
   @Post('qr/scan')
   async scanQRCode(@Body() body: { payload: string }, @Request() req: any) {
     if (!body?.payload) {
@@ -102,10 +108,6 @@ export class MeetingsController {
     return this.meetingsService.scanQRCode(body.payload, req.user.sub);
   }
 
-  /**
-   * Get meeting details
-   * GET /meetings/:id
-   */
   @Get(':id')
   async getMeeting(@Param('id') meetingId: string) {
     const meeting = await this.meetingsService.getMeeting(meetingId);

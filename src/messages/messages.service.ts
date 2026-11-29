@@ -1,43 +1,36 @@
 import {
   Injectable,
-  OnModuleInit,
   BadRequestException,
   NotFoundException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, IsNull, Not, Repository } from 'typeorm';
-import { Message } from './message.entity';
+import { Repository } from 'typeorm';
 import { Offer } from '../offers/offer.entity';
 import { User } from '../users/user.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
+import { ExternalChatService } from './external-chat.service';
+import { ContentModerationService } from '../common/content-moderation.service';
 
+/**
+ * Feature 3 - Real-Time Messaging backed by an External Third-Party Chat Service
+ * (Firebase RTDB / Cloud Firestore / Supabase / Pusher Channels)
+ * ZERO chat messages are stored in the primary PostgreSQL database!
+ */
 @Injectable()
-export class MessagesService implements OnModuleInit {
+export class MessagesService {
   constructor(
-    @InjectRepository(Message) private messageRepo: Repository<Message>,
     @InjectRepository(Offer) private offerRepo: Repository<Offer>,
     @InjectRepository(User) private userRepo: Repository<User>,
-    private dataSource: DataSource,
     private notificationsService: NotificationsService,
+    private externalChatService: ExternalChatService,
+    @Optional() private moderationService?: ContentModerationService,
   ) {}
 
-  async onModuleInit() {
-    await this.dataSource.query(`
-      ALTER TABLE messages
-        ADD COLUMN IF NOT EXISTS offer_id uuid,
-        ADD COLUMN IF NOT EXISTS content text;
-      DO $$ BEGIN
-        ALTER TABLE messages ALTER COLUMN negotiation_id DROP NOT NULL;
-      EXCEPTION WHEN undefined_column THEN NULL; END $$;
-      DO $$ BEGIN
-        ALTER TABLE messages ALTER COLUMN body DROP NOT NULL;
-      EXCEPTION WHEN undefined_column THEN NULL; END $$;
-      DO $$ BEGIN
-        ALTER TABLE messages ALTER COLUMN kind DROP NOT NULL;
-      EXCEPTION WHEN undefined_column THEN NULL; END $$;
-    `);
+  getExternalChatConfig() {
+    return this.externalChatService.getProviderInfo();
   }
 
   async verifyParticipant(offerId: string, userId: string): Promise<Offer> {
@@ -57,36 +50,52 @@ export class MessagesService implements OnModuleInit {
   }
 
   /**
-   * Create a message (persisted to database)
+   * Publishes message to external chat service (Firebase/Supabase/Pusher)
+   * WITHOUT storing message rows in primary PostgreSQL DB.
    */
   async createMessage(
     offerId: string,
     senderId: string,
     content: string,
-  ): Promise<Message> {
+  ): Promise<any> {
     const offer = await this.verifyParticipant(offerId, senderId);
 
     if (!content || content.trim().length === 0) {
       throw new BadRequestException('Le message ne peut pas être vide');
     }
 
-    const message = this.messageRepo.create({
-      offer: { id: offerId } as any,
-      sender: { id: senderId } as any,
+    if (this.moderationService) {
+      await this.moderationService.assertContentSafe({
+        message: content.trim(),
+        context: 'offer',
+      });
+    }
+
+    const sender =
+      offer.initiator?.id === senderId
+        ? offer.initiator
+        : offer.responder?.id === senderId
+          ? offer.responder
+          : await this.userRepo.findOne({ where: { id: senderId } });
+
+    const senderName = sender?.displayName || 'Membre Trocly';
+
+    const extMsg = await this.externalChatService.sendMessage({
+      offerId,
+      senderId,
+      senderName,
       content: content.trim(),
     });
 
-    const saved = await this.messageRepo.save(message);
-    const full = await this.messageRepo.findOne({
-      where: { id: saved.id },
-      relations: { sender: true, offer: true },
-    });
+    // Touch offer updatedAt metadata (no message text stored in PostgreSQL)
+    await this.offerRepo
+      .update(offerId, { updatedAt: new Date() as any })
+      .catch(() => {});
 
-    // C5: notify recipient in background
+    // Notify recipient via FCM / in-app notification
     const recipientId =
       offer.initiator?.id === senderId ? offer.responder?.id : offer.initiator?.id;
     if (recipientId) {
-      const senderName = full?.sender?.displayName || 'Un membre';
       this.notificationsService
         .notifyUser(
           recipientId,
@@ -98,96 +107,80 @@ export class MessagesService implements OnModuleInit {
         .catch(() => {});
     }
 
-    return full || saved;
+    return {
+      id: extMsg.id,
+      offerId,
+      senderId,
+      senderName,
+      sender: { id: senderId, displayName: senderName },
+      content: extMsg.content,
+      createdAt: extMsg.createdAt,
+      readAt: extMsg.readAt,
+      provider: extMsg.provider,
+    };
   }
 
-  /**
-   * Get paginated chat history for an offer
-   */
   async getOfferMessages(
     offerId: string,
     userId?: string,
-    page = 1,
+    _page = 1,
     limit = 50,
-  ): Promise<Message[]> {
+  ): Promise<any[]> {
     if (userId) {
       await this.verifyParticipant(offerId, userId);
     }
     const safeLimit = Math.min(Math.max(limit, 1), 100);
-    const safePage = Math.max(page, 1);
+    const list = await this.externalChatService.getMessages(offerId, safeLimit);
+    return list.map((m) => ({
+      id: m.id,
+      offerId: m.offerId,
+      senderId: m.senderId,
+      senderName: m.senderName,
+      sender: { id: m.senderId, displayName: m.senderName },
+      content: m.content,
+      createdAt: m.createdAt,
+      readAt: m.readAt,
+      provider: m.provider,
+    }));
+  }
 
-    return this.messageRepo.find({
-      where: { offer: { id: offerId } },
-      relations: { sender: true },
-      order: { createdAt: 'ASC' },
-      skip: (safePage - 1) * safeLimit,
-      take: safeLimit,
+  async getUnreadMessages(userId: string): Promise<any[]> {
+    const offers = await this.offerRepo.find({
+      where: [{ initiator: { id: userId } }, { responder: { id: userId } }],
+      take: 30,
     });
+    const unread: any[] = [];
+    for (const o of offers) {
+      const msgs = await this.externalChatService.getMessages(o.id, 30);
+      for (const m of msgs) {
+        if (m.senderId !== userId && !m.readAt) {
+          unread.push(m);
+        }
+      }
+    }
+    return unread;
   }
 
-  /**
-   * Get unread messages for a user across all their offers
-   */
-  async getUnreadMessages(userId: string): Promise<Message[]> {
-    return this.messageRepo
-      .createQueryBuilder('msg')
-      .leftJoinAndSelect('msg.offer', 'offer')
-      .leftJoinAndSelect('msg.sender', 'sender')
-      .where('(offer.initiator_id = :userId OR offer.responder_id = :userId)', {
-        userId,
-      })
-      .andWhere('msg.sender_id != :userId', { userId })
-      .andWhere('msg.read_at IS NULL')
-      .orderBy('msg.created_at', 'DESC')
-      .getMany();
-  }
-
-  /**
-   * Mark all messages sent by the other participant in an offer as read
-   */
   async markOfferMessagesAsRead(offerId: string, userId: string): Promise<number> {
     await this.verifyParticipant(offerId, userId);
-    const unread = await this.messageRepo.find({
-      where: {
-        offer: { id: offerId },
-        sender: { id: Not(userId) },
-        readAt: IsNull(),
-      },
-    });
-    if (unread.length === 0) return 0;
-
-    const now = new Date();
-    for (const msg of unread) {
-      msg.readAt = now;
-    }
-    await this.messageRepo.save(unread);
-    return unread.length;
+    return this.externalChatService.markRoomRead(offerId, userId);
   }
 
-  /**
-   * Get unread count for user
-   */
   async getUnreadCount(userId: string): Promise<number> {
-    return this.messageRepo
-      .createQueryBuilder('msg')
-      .leftJoin('msg.offer', 'offer')
-      .where('(offer.initiator_id = :userId OR offer.responder_id = :userId)', {
-        userId,
-      })
-      .andWhere('msg.sender_id != :userId', { userId })
-      .andWhere('msg.read_at IS NULL')
-      .getCount();
+    const offers = await this.offerRepo.find({
+      where: [{ initiator: { id: userId } }, { responder: { id: userId } }],
+      select: { id: true },
+      take: 40,
+    });
+    return offers.reduce(
+      (sum, o) => sum + this.externalChatService.getUnreadRoomCount(o.id, userId),
+      0,
+    );
   }
 
-  /**
-   * Get recent conversations (all offers where user participates, enriched with last message & unread count)
-   */
   async getRecentConversations(userId: string, limit = 30): Promise<any[]> {
     const offers = await this.offerRepo.find({
-      where: [
-        { initiator: { id: userId } },
-        { responder: { id: userId } },
-      ],
+      where: [{ initiator: { id: userId } }, { responder: { id: userId } }],
       relations: {
         initiator: true,
         responder: true,
@@ -214,18 +207,11 @@ export class MessagesService implements OnModuleInit {
         await this.offerRepo.save(offer);
       }
 
-      const lastMsg = await this.messageRepo.findOne({
-        where: { offer: { id: offer.id } },
-        relations: { sender: true },
-        order: { createdAt: 'DESC' },
-      });
-      const unreadCount = await this.messageRepo.count({
-        where: {
-          offer: { id: offer.id },
-          sender: { id: Not(userId) },
-          readAt: IsNull(),
-        },
-      });
+      const lastMsg = this.externalChatService.getLastRoomMessage(offer.id);
+      const unreadCount = this.externalChatService.getUnreadRoomCount(
+        offer.id,
+        userId,
+      );
       const otherUser =
         offer.initiator?.id === userId ? offer.responder : offer.initiator;
       const summaryTitles = validItems
@@ -237,6 +223,7 @@ export class MessagesService implements OnModuleInit {
         status: offer.status,
         soulte: offer.soulte ? Number(offer.soulte) : 0,
         isResponder: offer.responder?.id === userId,
+        chatProvider: this.externalChatService.getProviderInfo().provider,
         otherUser: otherUser
           ? {
               id: otherUser.id,
@@ -253,7 +240,7 @@ export class MessagesService implements OnModuleInit {
         lastMessage:
           lastMsg?.content ||
           offer.message ||
-          'Nouvelle proposition d\'échange',
+          "Nouvelle proposition d'échange",
         lastMessageAt: lastMsg?.createdAt || offer.updatedAt || offer.createdAt,
         unreadCount,
       });
@@ -267,28 +254,16 @@ export class MessagesService implements OnModuleInit {
     return result;
   }
 
-  /**
-   * Delete a message (by sender only)
-   */
   async deleteMessage(
     messageId: string,
     userId: string,
   ): Promise<{ message: string }> {
-    const msg = await this.messageRepo.findOne({
-      where: { id: messageId },
-      relations: { sender: true },
-    });
-
-    if (!msg) {
-      throw new NotFoundException('Message introuvable');
-    }
-    if (msg.sender.id !== userId) {
+    const ok = await this.externalChatService.deleteMessage('', messageId, userId);
+    if (!ok) {
       throw new ForbiddenException(
         'Vous ne pouvez supprimer que vos propres messages',
       );
     }
-
-    await this.messageRepo.remove(msg);
-    return { message: 'Message supprimé' };
+    return { message: 'Message supprimé du service externe' };
   }
 }

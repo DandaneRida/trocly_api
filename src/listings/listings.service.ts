@@ -16,6 +16,8 @@ import { City } from '../cities/city.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
 import { TranslationService } from '../common/translation.service';
+import { ContentModerationService } from '../common/content-moderation.service';
+import { WishlistsService } from '../wishlists/wishlists.service';
 
 @Injectable()
 export class ListingsService implements OnModuleInit {
@@ -28,6 +30,8 @@ export class ListingsService implements OnModuleInit {
     private notificationsService: NotificationsService,
     @Optional() private translationService?: TranslationService,
     @Optional() private dataSource?: DataSource,
+    @Optional() private moderationService?: ContentModerationService,
+    @Optional() private wishlistsService?: WishlistsService,
   ) {}
 
   async onModuleInit() {
@@ -163,6 +167,18 @@ export class ListingsService implements OnModuleInit {
     const wishes = Array.isArray(data.attributes?.wishes)
       ? data.attributes!.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
       : [];
+
+    // Feature 1: LLM Content Moderation BEFORE publishing/saving (blocks drugs, weapons, illegal/harmful items)
+    if (this.moderationService) {
+      await this.moderationService.assertContentSafe({
+        title: data.title.trim(),
+        description: data.description || '',
+        category: data.category,
+        wishes,
+        context: 'listing',
+      });
+    }
+
     const ar = this.translationService
       ? await this.translationService.translateListingFields({
           title: data.title.trim(),
@@ -196,7 +212,21 @@ export class ListingsService implements OnModuleInit {
       status: autoApprove ? ListingStatus.ACTIVE : ListingStatus.PENDING_REVIEW,
     });
 
-    return await this.listingRepo.save(listing);
+    const saved = await this.listingRepo.save(listing);
+
+    // Feature 4: Persist published wishes directly into the main `wishlists` DB table for the recommendation engine
+    if (this.wishlistsService && wishes.length > 0) {
+      await this.wishlistsService
+        .syncListingWishesToDb({
+          userId,
+          listingId: saved.id,
+          cityId: data.cityId,
+          wishes,
+        })
+        .catch(() => {});
+    }
+
+    return saved;
   }
 
   /**
@@ -310,6 +340,26 @@ export class ListingsService implements OnModuleInit {
     if (data.photos !== undefined) listing.photos = data.photos;
     if (data.attributes !== undefined) listing.attributes = { ...listing.attributes, ...data.attributes };
 
+    // Feature 1: Re-validate updated listing via LLM Content Moderation
+    if (
+      this.moderationService &&
+      (data.title !== undefined ||
+        data.description !== undefined ||
+        data.category !== undefined ||
+        data.attributes !== undefined)
+    ) {
+      const updatedWishes = Array.isArray(listing.attributes?.wishes)
+        ? listing.attributes.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
+        : [];
+      await this.moderationService.assertContentSafe({
+        title: listing.title,
+        description: listing.description,
+        category: listing.category,
+        wishes: updatedWishes,
+        context: 'listing',
+      });
+    }
+
     // Refresh Arabic translations when textual fields change
     if (
       this.translationService &&
@@ -336,7 +386,23 @@ export class ListingsService implements OnModuleInit {
       listing.rejectionReason = null;
     }
 
-    return await this.listingRepo.save(listing);
+    const savedUpdated = await this.listingRepo.save(listing);
+
+    if (this.wishlistsService && data.attributes !== undefined) {
+      const updatedWishes = Array.isArray(savedUpdated.attributes?.wishes)
+        ? savedUpdated.attributes.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
+        : [];
+      await this.wishlistsService
+        .syncListingWishesToDb({
+          userId,
+          listingId: savedUpdated.id,
+          cityId: savedUpdated.city?.id,
+          wishes: updatedWishes,
+        })
+        .catch(() => {});
+    }
+
+    return savedUpdated;
   }
 
   /**
@@ -529,6 +595,10 @@ export class ListingsService implements OnModuleInit {
    * Croise les annonces actives de l'utilisateur et ses souhaits avec les annonces actives des autres membres.
    */
   async getSmartMatches(userId: string, limit = 10): Promise<any[]> {
+    // Feature 4: Delegate to DB-Backed Wishlist & Personalized Recommendation Engine when available
+    if (this.wishlistsService) {
+      return this.wishlistsService.getRecommendationsForUser(userId, limit);
+    }
     const myActive = await this.listingRepo.find({
       where: { user: { id: userId }, status: ListingStatus.ACTIVE },
       relations: { city: true },
