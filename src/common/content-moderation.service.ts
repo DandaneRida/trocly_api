@@ -277,9 +277,13 @@ export class ContentModerationService {
       'Respond ONLY with valid JSON: {"safe":boolean,"category":"safe"|"drugs"|"weapons"|"explosives"|"counterfeit_or_stolen"|"illicit_medical"|"illegal_or_harmful","confidence":number,"reasonFr":string,"reasonAr":string}',
     ].join('\n');
 
+    const geminiVisionUrl = geminiKey.startsWith('AQ.')
+      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`
+      : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`;
+
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        geminiVisionUrl,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -448,11 +452,14 @@ export class ContentModerationService {
     const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
     const userPrompt = `Context: ${context}\nContent to moderate: """${content.slice(0, 1200)}"""`;
 
-    // 1. Google Gemini 2.5 Flash (Free Tier via AI Studio key)
+    // 1. Google Gemini 2.5 Flash (supports both AI Studio AIza... and Vertex Express AQ.... keys)
     if (geminiKey) {
+      const geminiUrl = geminiKey.startsWith('AQ.')
+        ? `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`
+        : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`;
       try {
         const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          geminiUrl,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
