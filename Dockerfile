@@ -15,7 +15,7 @@ FROM node:22-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
-ENV PORT=7860
+ENV PORT=3000
 
 # Create non-root user 1000 (required by Hugging Face Spaces)
 RUN id -u 1000 >/dev/null 2>&1 || useradd -m -u 1000 user
@@ -29,6 +29,6 @@ RUN mkdir -p /app/uploads && chown -R 1000:1000 /app
 
 USER 1000
 
-EXPOSE 7860
+EXPOSE 3000
 
 CMD ["node", "dist/main"]
