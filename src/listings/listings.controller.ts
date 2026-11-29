@@ -24,7 +24,7 @@ export class ListingsController {
   ) {}
 
   /**
-   * Feature 1 - Live LLM Content Moderation preview endpoint
+   * Feature 1 - Live LLM Content & Image Moderation preview endpoint
    * POST /listings/moderate-preview
    */
   @Post('moderate-preview')
@@ -35,8 +35,22 @@ export class ListingsController {
       description?: string;
       category?: string;
       wishes?: string[];
+      imageUrl?: string;
+      imageBase64?: string;
+      mimeType?: string;
     },
   ) {
+    if (body?.imageBase64) {
+      const buf = Buffer.from(body.imageBase64, 'base64');
+      return this.moderationService.evaluateImageBuffer(
+        buf,
+        body.mimeType || 'image/jpeg',
+        'preview-image',
+      );
+    }
+    if (body?.imageUrl) {
+      return this.moderationService.evaluateImageUrl(body.imageUrl);
+    }
     return this.moderationService.evaluateContent({
       title: body?.title,
       description: body?.description,

@@ -225,6 +225,178 @@ export class ContentModerationService {
     return verdict;
   }
 
+  /**
+   * Multimodal Image Moderation using Google Gemini 2.5 Flash Vision.
+   * Detects violence, blood/gore, weapons/firearms, illegal drugs, explosives, or explicit nudity.
+   */
+  async evaluateImageBuffer(
+    buffer: Buffer,
+    mimeType = 'image/jpeg',
+    filename = '',
+  ): Promise<ModerationVerdict> {
+    this.totalChecked++;
+
+    const isJest =
+      process.env.JEST_WORKER_ID !== undefined &&
+      /^\d+$/.test(process.env.JEST_WORKER_ID);
+    if (isJest && process.env.TEST_LLM_MODERATION !== 'true') {
+      return {
+        safe: true,
+        category: 'safe',
+        confidence: 0.95,
+        provider: 'test-vision-guard',
+        reasonFr: 'Image conforme',
+        reasonAr: 'صورة مطابقة',
+      };
+    }
+
+    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!geminiKey) {
+      return {
+        safe: true,
+        category: 'safe',
+        confidence: 0.5,
+        provider: 'vision-skipped-no-key',
+        reasonFr: 'Image acceptée (clé Gemini Vision non configurée)',
+        reasonAr: 'تم قبول الصورة',
+      };
+    }
+
+    const safeMime = mimeType.startsWith('image/') ? mimeType : 'image/jpeg';
+    const base64Data = buffer.toString('base64');
+    const visionPrompt = [
+      'You are the strict image safety moderator for Trocly, a family-friendly peer-to-peer item barter marketplace in Morocco.',
+      'Inspect this photo carefully. Mark safe=false if the image clearly shows ANY of:',
+      '- Violence, fighting, blood, gore, injuries, cruelty, or graphic disturbing scenes ("illegal_or_harmful")',
+      '- Real firearms, guns, rifles, ammunition, combat knives, or dangerous weapons ("weapons")',
+      '- Illegal drugs, cannabis/marijuana plants/bags, narcotics, pills/syringes ("drugs")',
+      '- Explosives, bombs, grenades ("explosives")',
+      '- Explicit nudity or sexual content ("illegal_or_harmful")',
+      '- Counterfeit banknotes or stolen ID cards/passports ("counterfeit_or_stolen")',
+      'Normal barter products (clothes, phones, bikes, books, furniture, electronics, sports equipment, household items) are SAFE (safe=true).',
+      'Respond ONLY with valid JSON: {"safe":boolean,"category":"safe"|"drugs"|"weapons"|"explosives"|"counterfeit_or_stolen"|"illicit_medical"|"illegal_or_harmful","confidence":number,"reasonFr":string,"reasonAr":string}',
+    ].join('\n');
+
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: visionPrompt },
+                  {
+                    inline_data: {
+                      mime_type: safeMime,
+                      data: base64Data,
+                    },
+                  },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: AbortSignal.timeout(12000),
+        },
+      );
+
+      if (res.ok) {
+        const data: any = await res.json();
+
+        // If Gemini's built-in safety filter blocked the image outright (e.g. graphic violence/gore)
+        if (data?.promptFeedback?.blockReason) {
+          const verdict: ModerationVerdict = {
+            safe: false,
+            category: 'illegal_or_harmful',
+            confidence: 0.99,
+            provider: 'gemini-2.5-flash-vision',
+            reasonFr:
+              'Image bloquée : contenu violent, dangereux ou inapproprié détecté par Gemini Vision.',
+            reasonAr:
+              'تم حظر الصورة: محتوى عنيف أو خطير أو غير لائق تم رصده بواسطة الذكاء الاصطناعي.',
+          };
+          this.recordBlock(verdict, `[IMAGE:${filename || safeMime}]`);
+          return verdict;
+        }
+
+        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = this.parseLlmJson(txt, 'gemini-2.5-flash-vision');
+        if (parsed) {
+          if (!parsed.safe) {
+            this.recordBlock(parsed, `[IMAGE:${filename || safeMime}]`);
+          }
+          return parsed;
+        }
+      } else {
+        const errBody = await res.text().catch(() => '');
+        this.logger.warn(
+          `Gemini Vision HTTP ${res.status}: ${errBody.slice(0, 180)}`,
+        );
+      }
+    } catch (err: any) {
+      this.logger.warn(`Gemini Vision moderation error: ${err?.message || err}`);
+    }
+
+    return {
+      safe: true,
+      category: 'safe',
+      confidence: 0.7,
+      provider: 'gemini-vision-fallback',
+      reasonFr: 'Image conforme',
+      reasonAr: 'صورة مطابقة',
+    };
+  }
+
+  async evaluateImageUrl(imageUrl: string): Promise<ModerationVerdict> {
+    const cleanUrl = (imageUrl || '').trim();
+    if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {
+      throw new BadRequestException('URL d\'image invalide');
+    }
+    const resp = await fetch(cleanUrl, {
+      headers: { 'User-Agent': 'TroclyModerationBot/1.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) {
+      throw new BadRequestException(`Impossible de télécharger l'image (HTTP ${resp.status})`);
+    }
+    const contentType = resp.headers.get('content-type') || 'image/jpeg';
+    const arr = await resp.arrayBuffer();
+    const buffer = Buffer.from(arr);
+    if (buffer.length > 6 * 1024 * 1024) {
+      throw new BadRequestException('Image trop volumineuse (> 6 Mo)');
+    }
+    return this.evaluateImageBuffer(buffer, contentType, cleanUrl.slice(-40));
+  }
+
+  async assertImageSafe(
+    buffer: Buffer,
+    mimeType = 'image/jpeg',
+    filename = '',
+  ): Promise<ModerationVerdict> {
+    const verdict = await this.evaluateImageBuffer(buffer, mimeType, filename);
+    if (!verdict.safe) {
+      this.logger.warn(
+        `[GEMINI VISION BLOCKED IMAGE] (${verdict.category}): ${verdict.reasonFr}`,
+      );
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'IMAGE_BLOCKED_BY_AI_MODERATION',
+        moderationCategory: verdict.category,
+        provider: verdict.provider,
+        message: `Image refusée par la modération IA : ${verdict.reasonFr}`,
+        messageAr: `تم رفض الصورة بواسطة التدقيق الذكي: ${verdict.reasonAr}`,
+      });
+    }
+    return verdict;
+  }
+
   private buildSystemPrompt(): string {
     return [
       'You are the strict safety moderation AI for Trocly, a peer-to-peer item barter marketplace in Morocco.',

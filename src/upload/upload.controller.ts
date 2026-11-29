@@ -12,13 +12,17 @@ import {
 } from '@nestjs/common';
 import { FilesInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import { UploadService } from './upload.service';
+import { ContentModerationService } from '../common/content-moderation.service';
 
 @Controller('upload')
 export class UploadController {
-  constructor(private uploadService: UploadService) {}
+  constructor(
+    private uploadService: UploadService,
+    private moderationService: ContentModerationService,
+  ) {}
 
   /**
-   * Upload single product image
+   * Upload single product image (validated by Gemini Vision AI moderation BEFORE storing!)
    * POST /upload/image?userId=xxx
    * Body: FormData with 'file' field
    */
@@ -34,6 +38,13 @@ export class UploadController {
       throw new BadRequestException('No file provided');
     }
 
+    // Analyze image with Gemini 2.5 Flash Vision before saving
+    await this.moderationService.assertImageSafe(
+      file.buffer,
+      file.mimetype,
+      file.originalname,
+    );
+
     const result = await this.uploadService.uploadProductImage(
       file,
       effectiveUserId,
@@ -46,7 +57,7 @@ export class UploadController {
   }
 
   /**
-   * Upload multiple images for listing
+   * Upload multiple images for listing (each image validated by Gemini Vision!)
    * POST /upload/listing/:listingId?userId=xxx
    * Body: FormData with multiple 'images' fields
    */
@@ -61,6 +72,14 @@ export class UploadController {
     const effectiveUserId = userId || req?.user?.sub || 'user_default';
     if (!files || files.length === 0) {
       throw new BadRequestException('At least one image required');
+    }
+
+    for (const f of files) {
+      await this.moderationService.assertImageSafe(
+        f.buffer,
+        f.mimetype,
+        f.originalname,
+      );
     }
 
     const result = await this.uploadService.uploadListingImages(
