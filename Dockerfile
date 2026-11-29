@@ -1,23 +1,34 @@
-# Stage 1 — Build NestJS application
-FROM node:22-alpine AS builder
+# Stage 1: Build NestJS application
+FROM node:22-slim AS builder
+
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm ci --legacy-peer-deps
+COPY package.json package-lock.json* ./
+RUN npm ci --include=dev || npm install --include=dev
 
 COPY . .
-RUN npm run build
+RUN npx nest build
 
-# Stage 2 — Minimal production runtime
-FROM node:22-alpine AS runner
+# Stage 2: Production runtime (Hugging Face Spaces compatible: non-root UID 1000, port 7860)
+FROM node:22-slim AS runner
+
 WORKDIR /app
-ENV NODE_ENV=production
 
-COPY package*.json ./
-RUN npm ci --omit=dev --legacy-peer-deps
+ENV NODE_ENV=production
+ENV PORT=7860
+
+# Create non-root user 1000 (required by Hugging Face Spaces)
+RUN id -u 1000 >/dev/null 2>&1 || useradd -m -u 1000 user
+
+COPY --from=builder /app/package.json /app/package-lock.json* ./
+RUN npm ci --omit=dev || npm install --omit=dev
 
 COPY --from=builder /app/dist ./dist
-RUN mkdir -p /app/uploads
 
-EXPOSE 3000
-CMD ["node", "dist/main.js"]
+RUN mkdir -p /app/uploads && chown -R 1000:1000 /app
+
+USER 1000
+
+EXPOSE 7860
+
+CMD ["node", "dist/main"]
