@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Param,
   Body,
   Query,
@@ -17,9 +18,6 @@ import { ListingStatus } from '../listings/listing.entity';
 export class AdminController {
   constructor(private adminService: AdminService) {}
 
-  /**
-   * Web Admin Panel login (email + password -> signed JWT)
-   */
   @Post('login')
   async adminLogin(@Body() body: { email: string; password: string }) {
     return this.adminService.loginAdmin(body?.email, body?.password);
@@ -37,10 +35,68 @@ export class AdminController {
     return this.adminService.getSystemHealth();
   }
 
+  // ==================== USERS CRUD ====================
+
   @UseGuards(JwtAuthGuard)
   @Get('users')
   async getUsers(@Query('search') search?: string) {
     return this.adminService.getAllUsers(search, 200);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('users')
+  async createUser(
+    @Body()
+    body: {
+      displayName: string;
+      email?: string;
+      password?: string;
+      whatsappNumber: string;
+      cityId?: number;
+      role?: string;
+      whatsappVerified?: boolean;
+    },
+  ) {
+    return this.adminService.createUser(body);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('users/:id')
+  async updateUser(
+    @Param('id') id: string,
+    @Body()
+    body: {
+      displayName?: string;
+      email?: string;
+      password?: string;
+      whatsappNumber?: string;
+      cityId?: number;
+      role?: string;
+      isActive?: boolean;
+      whatsappVerified?: boolean;
+    },
+  ) {
+    return this.adminService.updateUser(id, body);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('users/:id')
+  async deleteUser(@Param('id') id: string) {
+    return this.adminService.deleteUser(id);
+  }
+
+  // ==================== LISTINGS PRE-PUBLICATION REVIEW & CRUD ====================
+
+  @UseGuards(JwtAuthGuard)
+  @Get('listings/pending')
+  async getPendingListings() {
+    return this.adminService.getPendingListings(100);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('listings/translate-all')
+  async translateAllListings() {
+    return this.adminService.translateAllListings();
   }
 
   @UseGuards(JwtAuthGuard)
@@ -54,6 +110,21 @@ export class AdminController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Patch('listings/:id/approve')
+  async approveListing(@Param('id') id: string) {
+    return this.adminService.approveListing(id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Patch('listings/:id/reject')
+  async rejectListing(
+    @Param('id') id: string,
+    @Body() body?: { reason?: string },
+  ) {
+    return this.adminService.rejectListing(id, body?.reason);
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Patch('listings/:id/status')
   async updateListingStatus(
     @Param('id') id: string,
@@ -61,6 +132,14 @@ export class AdminController {
   ) {
     return this.adminService.updateListingStatus(id, body.status);
   }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('listings/:id')
+  async deleteListing(@Param('id') id: string) {
+    return this.adminService.deleteListing(id);
+  }
+
+  // ==================== EXCHANGES, REPORTS, METRICS ====================
 
   @UseGuards(JwtAuthGuard)
   @Get('exchanges')

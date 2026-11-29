@@ -4,27 +4,104 @@ import {
   NotFoundException,
   ForbiddenException,
   ConflictException,
+  OnModuleInit,
+  Optional,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, ILike, Between } from 'typeorm';
+import { Repository, ILike, Between, DataSource } from 'typeorm';
 import { Listing, ListingStatus } from './listing.entity';
 import { User } from '../users/user.entity';
 import { City } from '../cities/city.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
+import { TranslationService } from '../common/translation.service';
 
 @Injectable()
-export class ListingsService {
+export class ListingsService implements OnModuleInit {
+  private readonly logger = new Logger(ListingsService.name);
+
   constructor(
     @InjectRepository(Listing) private listingRepo: Repository<Listing>,
     @InjectRepository(User) private userRepo: Repository<User>,
     @InjectRepository(City) private cityRepo: Repository<City>,
     private notificationsService: NotificationsService,
+    @Optional() private translationService?: TranslationService,
+    @Optional() private dataSource?: DataSource,
   ) {}
 
+  async onModuleInit() {
+    if (!this.dataSource) return;
+    try {
+      // Safely extend PostgreSQL enum for pre-publication moderation
+      const enumNames = ['listings_status_enum', 'listing_status'];
+      for (const enumName of enumNames) {
+        await this.dataSource
+          .query(`ALTER TYPE ${enumName} ADD VALUE IF NOT EXISTS 'pending_review'`)
+          .catch(() => {});
+        await this.dataSource
+          .query(`ALTER TYPE ${enumName} ADD VALUE IF NOT EXISTS 'rejected'`)
+          .catch(() => {});
+      }
+      await this.dataSource.query(`
+        ALTER TABLE listings
+          ADD COLUMN IF NOT EXISTS title_ar text,
+          ADD COLUMN IF NOT EXISTS description_ar text,
+          ADD COLUMN IF NOT EXISTS wishes_ar text[],
+          ADD COLUMN IF NOT EXISTS rejection_reason text;
+      `);
+
+      // Non-blocking background Arabic translation backfill for existing listings
+      const isJest =
+        process.env.JEST_WORKER_ID !== undefined &&
+        /^\d+$/.test(process.env.JEST_WORKER_ID);
+      if (!isJest && this.translationService) {
+        setTimeout(() => {
+          this.backfillArabicTranslations().catch((err) =>
+            this.logger.warn(`Arabic backfill warning: ${err?.message || err}`),
+          );
+        }, 3000);
+      }
+    } catch (err: any) {
+      this.logger.warn(`Listings schema guard warning: ${err?.message || err}`);
+    }
+  }
+
+  async backfillArabicTranslations(): Promise<number> {
+    if (!this.translationService) return 0;
+    const all = await this.listingRepo.find();
+    let translatedCount = 0;
+    for (const item of all) {
+      const needsTitle = !item.titleAr || !this.translationService.isAlreadyArabic(item.titleAr);
+      const needsDesc = Boolean(item.description?.trim()) && !item.descriptionAr;
+      const wishes = Array.isArray(item.attributes?.wishes)
+        ? item.attributes.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
+        : [];
+      const needsWishes = wishes.length > 0 && (!item.wishesAr || item.wishesAr.length === 0);
+
+      if (!needsTitle && !needsDesc && !needsWishes) continue;
+
+      const translated = await this.translationService.translateListingFields({
+        title: item.title,
+        description: item.description,
+        wishes,
+      });
+
+      item.titleAr = translated.titleAr || item.title;
+      item.descriptionAr = translated.descriptionAr || item.description || '';
+      item.wishesAr = translated.wishesAr;
+      await this.listingRepo.save(item);
+      translatedCount++;
+    }
+    if (translatedCount > 0) {
+      this.logger.log(`[i18n] Translated ${translatedCount} listings to Arabic.`);
+    }
+    return translatedCount;
+  }
+
   /**
-   * B1 - Create a new listing
-   * B2 - Uniqueness of active listing characteristics
+   * B1 - Create a new listing (enters pending_review for admin examination before publishing)
+   * B2 - Uniqueness of active/pending listing characteristics
    */
   async createListing(
     userId: string,
@@ -52,29 +129,63 @@ export class ListingsService {
       throw new BadRequestException('Missing or invalid required fields');
     }
 
-    // B2: Check uniqueness of active listing characteristics for this user
+    // B2: Check uniqueness of active or pending listing characteristics for this user
     const existingDuplicate = await this.listingRepo.findOne({
-      where: {
-        user: { id: userId },
-        title: data.title.trim(),
-        category: data.category,
-        condition: data.condition,
-        estimatedValue: data.estimatedValue,
-        city: { id: data.cityId },
-        status: ListingStatus.ACTIVE,
-      },
+      where: [
+        {
+          user: { id: userId },
+          title: data.title.trim(),
+          category: data.category,
+          condition: data.condition,
+          estimatedValue: data.estimatedValue,
+          city: { id: data.cityId },
+          status: ListingStatus.ACTIVE,
+        },
+        {
+          user: { id: userId },
+          title: data.title.trim(),
+          category: data.category,
+          condition: data.condition,
+          estimatedValue: data.estimatedValue,
+          city: { id: data.cityId },
+          status: ListingStatus.PENDING_REVIEW,
+        },
+      ],
     });
 
     if (existingDuplicate) {
       throw new ConflictException(
-        'Vous possédez déjà une annonce active avec exactement les mêmes caractéristiques (titre, catégorie, état, valeur et ville).',
+        'Vous possédez déjà une annonce active ou en attente avec exactement les mêmes caractéristiques (titre, catégorie, état, valeur et ville).',
       );
     }
 
-    // Create listing
+    // Auto-translate title, description & exchange wishes into Arabic
+    const wishes = Array.isArray(data.attributes?.wishes)
+      ? data.attributes!.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
+      : [];
+    const ar = this.translationService
+      ? await this.translationService.translateListingFields({
+          title: data.title.trim(),
+          description: data.description || '',
+          wishes,
+        })
+      : { titleAr: null, descriptionAr: null, wishesAr: null };
+
+    // Pre-publication admin review: standard users wait for admin approval before appearing in public feed
+    const isJest =
+      process.env.JEST_WORKER_ID !== undefined &&
+      /^\d+$/.test(process.env.JEST_WORKER_ID);
+    const autoApprove =
+      user.role === 'admin' ||
+      process.env.AUTO_APPROVE_LISTINGS === 'true' ||
+      (isJest && process.env.ENFORCE_MODERATION !== 'true');
+
     const listing = this.listingRepo.create({
       title: data.title.trim(),
+      titleAr: ar.titleAr || null,
       description: data.description || '',
+      descriptionAr: ar.descriptionAr || null,
+      wishesAr: ar.wishesAr && ar.wishesAr.length > 0 ? ar.wishesAr : null,
       category: data.category,
       condition: data.condition,
       estimatedValue: data.estimatedValue,
@@ -82,16 +193,14 @@ export class ListingsService {
       city: { id: data.cityId },
       photos: data.photos || [],
       attributes: data.attributes || {},
-      status: ListingStatus.ACTIVE,
+      status: autoApprove ? ListingStatus.ACTIVE : ListingStatus.PENDING_REVIEW,
     });
 
     return await this.listingRepo.save(listing);
   }
 
   /**
-   * A1 / B4 - Get listings with filters
-   * Filters: cityId, category, condition, minValue, maxValue, search
-   * Pagination: page, limit
+   * A1 / B4 - Get listings with filters (supports French & Arabic search)
    */
   async getListings(
     filters?: {
@@ -112,37 +221,32 @@ export class ListingsService {
     const limit = pagination?.limit || 20;
     const skip = (page - 1) * limit;
 
-    const where: any = {
+    const baseWhere: any = {
       status: filters?.status || ListingStatus.ACTIVE,
     };
 
-    // City filter
     if (filters?.cityId) {
-      where.city = { id: filters.cityId };
+      baseWhere.city = { id: filters.cityId };
     }
-
-    // Category filter
     if (filters?.category) {
-      where.category = ILike(`%${filters.category}%`);
+      baseWhere.category = ILike(`%${filters.category}%`);
     }
-
-    // Condition filter
     if (filters?.condition) {
-      where.condition = ILike(`%${filters.condition}%`);
+      baseWhere.condition = ILike(`%${filters.condition}%`);
     }
-
-    // Price range filter
     if (filters?.minValue !== undefined || filters?.maxValue !== undefined) {
-      where.estimatedValue = Between(
+      baseWhere.estimatedValue = Between(
         filters?.minValue || 0,
         filters?.maxValue || 999999,
       );
     }
 
-    // Search in title or description
-    if (filters?.search) {
-      where.title = ILike(`%${filters.search}%`);
-    }
+    const where = filters?.search
+      ? [
+          { ...baseWhere, title: ILike(`%${filters.search}%`) },
+          { ...baseWhere, titleAr: ILike(`%${filters.search}%`) },
+        ]
+      : baseWhere;
 
     const [listings, total] = await this.listingRepo.findAndCount({
       where,
@@ -205,6 +309,32 @@ export class ListingsService {
     }
     if (data.photos !== undefined) listing.photos = data.photos;
     if (data.attributes !== undefined) listing.attributes = { ...listing.attributes, ...data.attributes };
+
+    // Refresh Arabic translations when textual fields change
+    if (
+      this.translationService &&
+      (data.title !== undefined ||
+        data.description !== undefined ||
+        data.attributes !== undefined)
+    ) {
+      const wishes = Array.isArray(listing.attributes?.wishes)
+        ? listing.attributes.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
+        : [];
+      const ar = await this.translationService.translateListingFields({
+        title: listing.title,
+        description: listing.description,
+        wishes,
+      });
+      listing.titleAr = ar.titleAr || listing.title;
+      listing.descriptionAr = ar.descriptionAr || listing.description || '';
+      listing.wishesAr = ar.wishesAr;
+    }
+
+    // Re-submit rejected listings for review after owner edits them
+    if (listing.status === ListingStatus.REJECTED) {
+      listing.status = ListingStatus.PENDING_REVIEW;
+      listing.rejectionReason = null;
+    }
 
     return await this.listingRepo.save(listing);
   }

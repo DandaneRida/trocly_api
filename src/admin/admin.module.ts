@@ -8,12 +8,25 @@ import { Offer } from '../offers/offer.entity';
 import { Meeting } from '../meetings/meeting.entity';
 import { Review } from '../reviews/review.entity';
 import { Report } from '../reports/report.entity';
+import { City } from '../cities/city.entity';
 import { AuthModule } from '../auth/auth.module';
+import { NotificationsModule } from '../notifications/notifications.module';
+import { ListingsModule } from '../listings/listings.module';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Listing, Offer, Meeting, Review, Report]),
+    TypeOrmModule.forFeature([
+      User,
+      Listing,
+      Offer,
+      Meeting,
+      Review,
+      Report,
+      City,
+    ]),
     AuthModule,
+    NotificationsModule,
+    ListingsModule,
   ],
   providers: [AdminService],
   controllers: [AdminController],

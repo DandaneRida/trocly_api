@@ -2,22 +2,68 @@ import {
   Injectable,
   BadRequestException,
   UnauthorizedException,
+  ConflictException,
+  ForbiddenException,
   Inject,
+  Optional,
   Logger,
+  OnModuleInit,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { createHash, randomBytes } from 'crypto';
+import { DataSource, Repository } from 'typeorm';
+import {
+  createHash,
+  randomBytes,
+  scryptSync,
+  timingSafeEqual,
+} from 'crypto';
 
 import { UsersService } from '../users/users.service';
 import { User } from '../users/user.entity';
 import { RefreshToken } from './refresh-token.entity';
 
+export function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString('hex');
+  const derived = scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPassword(
+  password: string,
+  storedHash?: string | null,
+): boolean {
+  if (!password || !storedHash || !storedHash.includes(':')) return false;
+  const [salt, keyHex] = storedHash.split(':');
+  if (!salt || !keyHex) return false;
+  try {
+    const keyBuf = Buffer.from(keyHex, 'hex');
+    const derived = scryptSync(password, salt, 64);
+    if (keyBuf.length !== derived.length) return false;
+    return timingSafeEqual(keyBuf, derived);
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeUser(user: User) {
+  return {
+    id: user.id,
+    displayName: user.displayName,
+    email: user.email || null,
+    whatsappNumber: user.whatsappNumber,
+    whatsappVerified: Boolean(user.whatsappVerified),
+    role: user.role || 'user',
+    isActive: user.isActive !== false,
+    photo: user.photo || null,
+    city: user.city ? { id: user.city.id, name: user.city.name } : null,
+  };
+}
+
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
   private twilioClient: any = null;
   private readonly TWILIO_WHATSAPP_FROM =
@@ -30,7 +76,30 @@ export class AuthService {
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
     @InjectRepository(RefreshToken)
     private refreshTokenRepo: Repository<RefreshToken>,
+    @Optional() private dataSource?: DataSource,
   ) {}
+
+  async onModuleInit() {
+    if (!this.dataSource) return;
+    try {
+      await this.dataSource.query(`
+        ALTER TABLE users
+          ADD COLUMN IF NOT EXISTS email varchar(255),
+          ADD COLUMN IF NOT EXISTS password_hash text,
+          ADD COLUMN IF NOT EXISTS whatsapp_verified boolean NOT NULL DEFAULT true,
+          ADD COLUMN IF NOT EXISTS role varchar(32) NOT NULL DEFAULT 'user',
+          ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true,
+          ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
+      `);
+      await this.dataSource
+        .query(
+          `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users (LOWER(email)) WHERE email IS NOT NULL;`,
+        )
+        .catch(() => {});
+    } catch (err: any) {
+      this.logger.warn(`Users schema guard warning: ${err?.message || err}`);
+    }
+  }
 
   private async getTwilioClient(): Promise<any | null> {
     if (this.twilioClient) return this.twilioClient;
@@ -48,21 +117,10 @@ export class AuthService {
     return null;
   }
 
-  /**
-   * Generate a 6-digit OTP code
-   */
   private generateOTP(): string {
     return Math.floor(100000 + Math.random() * 900000).toString();
   }
 
-  /**
-   * Normalize Moroccan phone number to international digits without '+' or spaces.
-   * Examples:
-   * - "0675629431"      -> "212675629431"
-   * - "+212 675-629431" -> "212675629431"
-   * - "00212675629431"  -> "212675629431"
-   * - "212675629431"    -> "212675629431"
-   */
   normalizeMoroccanPhone(phoneNumber: string): string {
     let digits = (phoneNumber || '').replace(/\D/g, '');
     if (digits.startsWith('00212')) {
@@ -85,23 +143,6 @@ export class AuthService {
     return `whatsapp:+${this.normalizeMoroccanPhone(phoneNumber)}`;
   }
 
-  /**
-   * Validate phone number is Moroccan (+212 / 06 / 07 / 05)
-   */
-  private validateMoroccanNumber(phoneNumber: string): boolean {
-    try {
-      this.normalizeMoroccanPhone(phoneNumber);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Send OTP confirmation message via Meta WhatsApp Cloud API (Graph API).
-   * Never throws: logs Meta API errors cleanly (e.g., 24h window closed or expired token)
-   * so dev/test workflows continue uninterrupted.
-   */
   private async sendViaMetaWhatsApp(
     toDigits: string,
     otp: string,
@@ -114,11 +155,11 @@ export class AuthService {
       return { sent: false };
     }
 
-    // Skip external Graph API calls on synthetic E2E test runs unless explicitly testing Meta
-    if (
+    const isJestNumeric =
       process.env.JEST_WORKER_ID !== undefined &&
-      process.env.TEST_META_WHATSAPP !== 'true'
-    ) {
+      /^\d+$/.test(process.env.JEST_WORKER_ID);
+
+    if (isJestNumeric && process.env.TEST_META_WHATSAPP !== 'true') {
       return { sent: false };
     }
 
@@ -154,9 +195,7 @@ export class AuthService {
 
       if (!response.ok) {
         const metaErr =
-          data?.error?.message ||
-          data?.raw ||
-          `HTTP ${response.status}`;
+          data?.error?.message || data?.raw || `HTTP ${response.status}`;
         const metaCode = data?.error?.code ? ` (code ${data.error.code})` : '';
         this.logger.warn(
           `[META WHATSAPP] Échec d'envoi vers ${toDigits}${metaCode}: ${metaErr}`,
@@ -177,28 +216,172 @@ export class AuthService {
     }
   }
 
-  // ==================== OTP ENDPOINTS ====================
+  // ==================== EMAIL + PASSWORD + 1-TIME WHATSAPP ====================
 
   /**
-   * A2 - Send 6-digit OTP via Meta WhatsApp Cloud API (with Twilio & dev/log fallback)
-   * Supports: +212XXXXXXXXX, 0XXXXXXXXX, 212XXXXXXXXX
+   * Register with email + password + Moroccan WhatsApp number.
+   * Sends ONE WhatsApp OTP to verify the phone once; future logins use email+password + persistent session!
    */
+  async register(data: {
+    email: string;
+    password: string;
+    displayName: string;
+    phoneNumber: string;
+    cityId?: number;
+  }) {
+    const email = (data.email || '').trim().toLowerCase();
+    const password = (data.password || '').trim();
+    const displayName = (data.displayName || '').trim();
+
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('Adresse e-mail invalide.');
+    }
+    if (password.length < 6) {
+      throw new BadRequestException(
+        'Le mot de passe doit contenir au moins 6 caractères.',
+      );
+    }
+    if (!displayName) {
+      throw new BadRequestException('Le nom d\'affichage est requis.');
+    }
+
+    const normalizedDigits = this.normalizeMoroccanPhone(data.phoneNumber);
+    const canonicalPlus = `+${normalizedDigits}`;
+
+    const existingEmail = await this.usersService.findByEmail(email);
+    if (existingEmail) {
+      throw new ConflictException(
+        'Un compte existe déjà avec cette adresse e-mail. Connectez-vous directement.',
+      );
+    }
+
+    const existingPhone = await this.usersService.findByWhatsapp(canonicalPlus);
+    if (existingPhone) {
+      if (existingPhone.email) {
+        throw new ConflictException(
+          'Ce numéro WhatsApp est déjà associé à un autre compte.',
+        );
+      }
+      // Upgrade legacy phone-only user with email + password
+      existingPhone.email = email;
+      existingPhone.passwordHash = hashPassword(password);
+      existingPhone.displayName = displayName;
+      if (data.cityId) {
+        existingPhone.city = { id: Number(data.cityId) } as any;
+      }
+      await this.usersService.save(existingPhone);
+
+      if (existingPhone.whatsappVerified) {
+        const tokens = await this.generateTokens(existingPhone);
+        return {
+          ...tokens,
+          requiresWhatsappVerification: false,
+          phoneNumber: canonicalPlus,
+          user: sanitizeUser(existingPhone),
+          message: 'Compte mis à jour avec votre e-mail. Connexion réussie !',
+        };
+      }
+
+      const otpRes = await this.sendOtp(canonicalPlus);
+      return {
+        requiresWhatsappVerification: true,
+        phoneNumber: canonicalPlus,
+        whatsappSent: otpRes.whatsappSent,
+        message:
+          'Compte créé ! Vérifiez votre WhatsApp une seule fois avec le code envoyé.',
+      };
+    }
+
+    await this.usersService.create({
+      email,
+      passwordHash: hashPassword(password),
+      displayName,
+      whatsappNumber: canonicalPlus,
+      whatsappVerified: false,
+      role: 'user',
+      isActive: true,
+      city: { id: Number(data.cityId || 1) } as any,
+    });
+
+    const otpRes = await this.sendOtp(canonicalPlus);
+    return {
+      requiresWhatsappVerification: true,
+      phoneNumber: canonicalPlus,
+      whatsappSent: otpRes.whatsappSent,
+      message:
+        'Inscription réussie ! Vérifiez votre WhatsApp une seule fois avec le code envoyé.',
+    };
+  }
+
+  /**
+   * Login with email + password (NO WhatsApp OTP if already verified once!)
+   */
+  async loginWithEmail(emailRaw: string, passwordRaw: string) {
+    const email = (emailRaw || '').trim().toLowerCase();
+    const password = (passwordRaw || '').trim();
+
+    if (!email || !password) {
+      throw new BadRequestException('E-mail et mot de passe requis.');
+    }
+
+    const user = await this.usersService.findByEmail(email);
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      throw new UnauthorizedException('E-mail ou mot de passe incorrect.');
+    }
+
+    if (user.isActive === false) {
+      throw new ForbiddenException(
+        'Votre compte a été suspendu par un administrateur.',
+      );
+    }
+
+    // One-time WhatsApp verification if not yet verified
+    if (!user.whatsappVerified) {
+      const otpRes = await this.sendOtp(user.whatsappNumber);
+      return {
+        requiresWhatsappVerification: true,
+        phoneNumber: user.whatsappNumber,
+        whatsappSent: otpRes.whatsappSent,
+        message:
+          'Dernière étape : vérifiez votre numéro WhatsApp une seule fois pour activer votre compte.',
+      };
+    }
+
+    // Already verified once -> instant login, ZERO WhatsApp OTP!
+    const tokens = await this.generateTokens(user);
+    return {
+      ...tokens,
+      requiresWhatsappVerification: false,
+      user: sanitizeUser(user),
+    };
+  }
+
+  async getMe(userId: string) {
+    const user = await this.usersService.findById(userId);
+    if (!user) {
+      throw new UnauthorizedException('Utilisateur introuvable.');
+    }
+    if (user.isActive === false) {
+      throw new ForbiddenException('Compte suspendu.');
+    }
+    return sanitizeUser(user);
+  }
+
+  // ==================== OTP ENDPOINTS ====================
+
   async sendOtp(
     phoneNumber: string,
   ): Promise<{ message: string; sid?: string; whatsappSent?: boolean }> {
     const normalizedDigits = this.normalizeMoroccanPhone(phoneNumber);
     const otp = this.generateOTP();
 
-    // Store in cache for 10 minutes (600,000 ms) under normalized digits + raw input
     const ttlMs = 600_000;
     await this.cacheManager.set(`otp_${normalizedDigits}`, otp, ttlMs);
     await this.cacheManager.set(`otp_${phoneNumber}`, otp, ttlMs);
 
-    // 1. Primary: Meta WhatsApp Cloud API
     const metaResult = await this.sendViaMetaWhatsApp(normalizedDigits, otp);
     let externalId: string | undefined = metaResult.messageId;
 
-    // 2. Optional legacy fallback: Twilio WhatsApp if explicitly enabled and Meta wasn't used
     if (!metaResult.sent && process.env.ENABLE_TWILIO_WHATSAPP === 'true') {
       try {
         const client = await this.getTwilioClient();
@@ -219,7 +402,6 @@ export class AuthService {
       }
     }
 
-    // 3. Always keep OTP visible in server logs in dev/test or when external send fails
     if (!metaResult.sent || process.env.NODE_ENV !== 'production') {
       this.logger.log(
         `[OTP] Code de confirmation pour +${normalizedDigits} : ${otp} (valable 10 min)`,
@@ -233,14 +415,15 @@ export class AuthService {
     };
   }
 
-  /**
-   * A2 - Verify OTP code
-   * Accepts the generated 6-digit OTP (and demo fallback "123456" when FREE_OTP_MODE is active)
-   */
   async verifyOtp(
     phoneNumber: string,
     code: string,
-  ): Promise<{ accessToken: string; refreshToken?: string; isNewUser: boolean }> {
+  ): Promise<{
+    accessToken: string;
+    refreshToken?: string;
+    isNewUser: boolean;
+    user?: ReturnType<typeof sanitizeUser>;
+  }> {
     const normalizedDigits = this.normalizeMoroccanPhone(phoneNumber);
 
     const savedOtp =
@@ -256,11 +439,9 @@ export class AuthService {
       throw new UnauthorizedException('Invalid or expired OTP code.');
     }
 
-    // Clear OTP from cache
     await this.cacheManager.del(`otp_${normalizedDigits}`);
     await this.cacheManager.del(`otp_${phoneNumber}`);
 
-    // Check if user exists (by raw input or canonical +212 format)
     const canonicalPlus = `+${normalizedDigits}`;
     const user =
       (await this.usersService.findByWhatsapp(phoneNumber)) ||
@@ -277,49 +458,84 @@ export class AuthService {
       };
     }
 
+    if (user.isActive === false) {
+      throw new ForbiddenException(
+        'Votre compte a été suspendu par un administrateur.',
+      );
+    }
+
+    // Permanently mark WhatsApp as verified once!
+    if (!user.whatsappVerified && typeof this.usersService.save === 'function') {
+      user.whatsappVerified = true;
+      await this.usersService.save(user);
+    }
+
     const tokens = await this.generateTokens(user);
     return {
       ...tokens,
       isNewUser: false,
+      user: sanitizeUser(user),
     };
   }
 
   // ==================== PROFILE & TOKEN MANAGEMENT ====================
 
-  /**
-   * A3 - Complete profile for new users
-   * Called after OTP verification with temp token
-   */
   async completeProfile(
     phoneNumber: string,
     displayName: string,
     cityId: number,
-  ): Promise<{ accessToken: string; refreshToken: string }> {
+    email?: string,
+    password?: string,
+  ): Promise<{
+    accessToken: string;
+    refreshToken: string;
+    user: ReturnType<typeof sanitizeUser>;
+  }> {
     if (!displayName || !cityId) {
       throw new BadRequestException('Display name and city are required.');
     }
 
-    const newUser = await this.usersService.create({
+    const userData: Partial<User> = {
       whatsappNumber: phoneNumber,
-      displayName,
+      displayName: displayName.trim(),
+      whatsappVerified: true,
+      role: 'user',
+      isActive: true,
       city: { id: cityId } as any,
-    });
+    };
 
-    return this.generateTokens(newUser);
+    if (email && email.trim()) {
+      userData.email = email.trim().toLowerCase();
+    }
+    if (password && password.trim().length >= 6) {
+      userData.passwordHash = hashPassword(password.trim());
+    }
+
+    const newUser = await this.usersService.create(userData);
+    const tokens = await this.generateTokens(newUser);
+    return {
+      ...tokens,
+      user: sanitizeUser(newUser),
+    };
   }
 
-  /**
-   * A4 - Generate JWT + Refresh tokens
-   */
-  async generateTokens(user: User): Promise<{ accessToken: string; refreshToken: string }> {
-    const payload = { sub: user.id };
+  async generateTokens(
+    user: User,
+  ): Promise<{ accessToken: string; refreshToken: string }> {
+    const payload = {
+      sub: user.id,
+      role: user.role || 'user',
+      email: user.email || undefined,
+      phone: user.whatsappNumber,
+    };
 
-    // Access token: short-lived (15 minutes)
-    const accessToken = this.jwtService.sign(payload, { expiresIn: '15m' });
+    // 7-day access token + 30-day rotating refresh token for smooth persistent app sessions
+    const accessToken = this.jwtService.sign(payload, { expiresIn: '7d' });
 
-    // Refresh token: long-lived (30 days), stored securely
     const plainRefreshToken = randomBytes(32).toString('hex');
-    const tokenHash = createHash('sha256').update(plainRefreshToken).digest('hex');
+    const tokenHash = createHash('sha256')
+      .update(plainRefreshToken)
+      .digest('hex');
 
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 30);
@@ -338,33 +554,40 @@ export class AuthService {
     };
   }
 
-  /**
-   * A4 - Refresh access token using refresh token
-   * Implements token rotation: old token is revoked, new one issued
-   */
-  async refresh(refreshToken: string): Promise<{ accessToken: string; refreshToken: string }> {
+  async refresh(
+    refreshToken: string,
+  ): Promise<{
+    accessToken: string;
+    refreshToken: string;
+    user: ReturnType<typeof sanitizeUser>;
+  }> {
     const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
 
     const rt = await this.refreshTokenRepo.findOne({
       where: { tokenHash },
-      relations: { user: true },
+      relations: { user: { city: true } },
     });
 
     if (!rt || rt.revokedAt || rt.expiresAt < new Date()) {
-      throw new UnauthorizedException('Invalid, expired, or revoked refresh token.');
+      throw new UnauthorizedException(
+        'Invalid, expired, or revoked refresh token.',
+      );
     }
 
-    // Revoke old token (rotation)
+    if (rt.user?.isActive === false) {
+      throw new ForbiddenException('Compte suspendu.');
+    }
+
     rt.revokedAt = new Date();
     await this.refreshTokenRepo.save(rt);
 
-    // Issue new tokens
-    return this.generateTokens(rt.user);
+    const tokens = await this.generateTokens(rt.user);
+    return {
+      ...tokens,
+      user: sanitizeUser(rt.user),
+    };
   }
 
-  /**
-   * A5 - Logout (revoke refresh token)
-   */
   async logout(refreshToken: string): Promise<{ message: string }> {
     const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
 

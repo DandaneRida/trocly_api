@@ -1,13 +1,17 @@
 import {
   Controller,
   Post,
+  Get,
   Body,
   Headers,
+  Request,
+  UseGuards,
   UnauthorizedException,
   BadRequestException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from './auth.service';
+import { JwtAuthGuard } from './jwt-auth.guard';
 import { RateLimit } from '../common/guards/rate-limit.guard';
 
 @Controller('auth')
@@ -16,6 +20,42 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly jwtService: JwtService,
   ) {}
+
+  /**
+   * Register with Email + Password + 1-time WhatsApp verification
+   */
+  @Post('register')
+  @RateLimit(8, 60_000)
+  async register(
+    @Body()
+    body: {
+      email: string;
+      password: string;
+      displayName: string;
+      phoneNumber: string;
+      cityId?: number;
+    },
+  ) {
+    return this.authService.register(body);
+  }
+
+  /**
+   * Login with Email + Password (zero OTP once WhatsApp is verified!)
+   */
+  @Post('login')
+  @RateLimit(15, 60_000)
+  async login(@Body() body: { email: string; password: string }) {
+    return this.authService.loginWithEmail(body?.email, body?.password);
+  }
+
+  /**
+   * Validate persisted session and return current user profile
+   */
+  @UseGuards(JwtAuthGuard)
+  @Get('me')
+  async me(@Request() req: any) {
+    return this.authService.getMe(req.user?.sub);
+  }
 
   @Post('send-otp')
   @RateLimit(6, 60_000)
@@ -43,6 +83,8 @@ export class AuthController {
     @Headers('authorization') authHeader: string,
     @Body('displayName') displayName: string,
     @Body('cityId') cityId: number,
+    @Body('email') email?: string,
+    @Body('password') password?: string,
   ) {
     if (!authHeader) {
       throw new UnauthorizedException('Token temporaire manquant.');
@@ -56,13 +98,15 @@ export class AuthController {
       const decoded = this.jwtService.verify(token);
       if (!decoded.pendingProfile) {
         throw new UnauthorizedException(
-          'Ce token n\'est pas un token de création de profil.',
+          "Ce token n'est pas un token de création de profil.",
         );
       }
       return this.authService.completeProfile(
         decoded.sub,
         displayName,
         Number(cityId),
+        email,
+        password,
       );
     } catch {
       throw new UnauthorizedException('Token temporaire invalide ou expiré.');

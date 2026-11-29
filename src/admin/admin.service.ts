@@ -3,6 +3,8 @@ import {
   OnModuleInit,
   UnauthorizedException,
   NotFoundException,
+  BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { JwtService } from '@nestjs/jwt';
@@ -13,10 +15,13 @@ import { Offer, OfferStatus } from '../offers/offer.entity';
 import { Meeting, MeetingStatus } from '../meetings/meeting.entity';
 import { Review } from '../reviews/review.entity';
 import { Report, ReportStatus } from '../reports/report.entity';
+import { City } from '../cities/city.entity';
+import { hashPassword, verifyPassword } from '../auth/auth.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationType } from '../notifications/notification.entity';
+import { ListingsService } from '../listings/listings.service';
+import { TranslationService } from '../common/translation.service';
 
-/**
- * E4 - Admin dashboard & Web Back-office moderation service
- */
 @Injectable()
 export class AdminService implements OnModuleInit {
   constructor(
@@ -26,11 +31,18 @@ export class AdminService implements OnModuleInit {
     @InjectRepository(Meeting) private meetingRepo: Repository<Meeting>,
     @InjectRepository(Review) private reviewRepo: Repository<Review>,
     @InjectRepository(Report) private reportRepo: Repository<Report>,
+    @InjectRepository(City) private cityRepo: Repository<City>,
     private dataSource: DataSource,
     private jwtService: JwtService,
+    private notificationsService: NotificationsService,
+    private listingsService: ListingsService,
+    private translationService: TranslationService,
   ) {}
 
   async loginAdmin(email: string, password: string) {
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const cleanPass = (password || '').trim();
+
     const expectedEmail = (process.env.ADMIN_EMAIL || 'admin@trocly.ma')
       .trim()
       .toLowerCase();
@@ -38,26 +50,48 @@ export class AdminService implements OnModuleInit {
       process.env.ADMIN_PASSWORD || 'TroclyAdmin2026!'
     ).trim();
 
-    if (
-      (email || '').trim().toLowerCase() !== expectedEmail ||
-      (password || '').trim() !== expectedPassword
-    ) {
-      throw new UnauthorizedException('Identifiants administrateur invalides');
+    if (cleanEmail === expectedEmail && cleanPass === expectedPassword) {
+      const accessToken = this.jwtService.sign(
+        { sub: 'trocly-admin', role: 'admin', email: expectedEmail },
+        { expiresIn: '24h' },
+      );
+
+      return {
+        accessToken,
+        admin: {
+          email: expectedEmail,
+          name: 'Administrateur Trocly',
+          role: 'super_admin',
+        },
+      };
     }
 
-    const accessToken = this.jwtService.sign(
-      { sub: 'trocly-admin', role: 'admin', email: expectedEmail },
-      { expiresIn: '24h' },
-    );
+    // Also allow any DB user promoted to role === 'admin'
+    const dbAdmin = await this.userRepo.findOne({
+      where: { email: cleanEmail },
+    });
+    if (
+      dbAdmin &&
+      dbAdmin.role === 'admin' &&
+      dbAdmin.isActive !== false &&
+      verifyPassword(cleanPass, dbAdmin.passwordHash)
+    ) {
+      const accessToken = this.jwtService.sign(
+        { sub: dbAdmin.id, role: 'admin', email: dbAdmin.email },
+        { expiresIn: '24h' },
+      );
+      return {
+        accessToken,
+        admin: {
+          id: dbAdmin.id,
+          email: dbAdmin.email,
+          name: dbAdmin.displayName,
+          role: 'admin',
+        },
+      };
+    }
 
-    return {
-      accessToken,
-      admin: {
-        email: expectedEmail,
-        name: 'Administrateur Trocly',
-        role: 'super_admin',
-      },
-    };
+    throw new UnauthorizedException('Identifiants administrateur invalides');
   }
 
   async onModuleInit() {
@@ -81,56 +115,29 @@ export class AdminService implements OnModuleInit {
       .catch(() => {});
   }
 
-  /**
-   * E4 - Get admin dashboard statistics
-   */
-  async getDashboardStats(): Promise<{
-    users: {
-      total: number;
-      activeToday: number;
-      newThisWeek: number;
-    };
-    listings: {
-      total: number;
-      active: number;
-      exchanged: number;
-    };
-    offers: {
-      total: number;
-      pending: number;
-      accepted: number;
-      rejected: number;
-    };
-    meetings: {
-      total: number;
-      proposed: number;
-      accepted: number;
-      validated: number;
-      cancelled: number;
-    };
-    reviews: {
-      total: number;
-      averageRating: number;
-    };
-    reports: {
-      total: number;
-      pending: number;
-      resolved: number;
-    };
-  }> {
-    // User stats
+  async getDashboardStats() {
     const totalUsers = await this.userRepo.count();
+    const verifiedUsers = await this.userRepo.count({
+      where: { whatsappVerified: true },
+    });
+    const suspendedUsers = await this.userRepo.count({
+      where: { isActive: false },
+    });
 
-    // Listing stats
     const totalListings = await this.listingRepo.count();
+    const pendingReviewListings = await this.listingRepo.count({
+      where: { status: ListingStatus.PENDING_REVIEW },
+    });
     const activeListings = await this.listingRepo.count({
       where: { status: ListingStatus.ACTIVE },
+    });
+    const rejectedListings = await this.listingRepo.count({
+      where: { status: ListingStatus.REJECTED },
     });
     const exchangedListings = await this.listingRepo.count({
       where: { status: ListingStatus.EXCHANGED },
     });
 
-    // Offer stats
     const totalOffers = await this.offerRepo.count();
     const pendingOffers = await this.offerRepo.count({
       where: { status: OfferStatus.PENDING },
@@ -142,7 +149,6 @@ export class AdminService implements OnModuleInit {
       where: { status: OfferStatus.REJECTED },
     });
 
-    // Meeting stats
     const totalMeetings = await this.meetingRepo.count();
     const proposedMeetings = await this.meetingRepo.count({
       where: { status: MeetingStatus.PROPOSED },
@@ -157,7 +163,6 @@ export class AdminService implements OnModuleInit {
       where: { status: MeetingStatus.CANCELLED },
     });
 
-    // Review stats
     const totalReviews = await this.reviewRepo.count();
     const reviews = await this.reviewRepo.find();
     const averageRating =
@@ -167,7 +172,6 @@ export class AdminService implements OnModuleInit {
           ) / 10
         : 0;
 
-    // Report stats
     const totalReports = await this.reportRepo.count();
     const pendingReports = await this.reportRepo.count({
       where: { status: ReportStatus.PENDING },
@@ -179,12 +183,16 @@ export class AdminService implements OnModuleInit {
     return {
       users: {
         total: totalUsers,
-        activeToday: 0, // TODO: Track lastActivity
-        newThisWeek: 0, // TODO: Track createdAt
+        verifiedWhatsapp: verifiedUsers,
+        suspended: suspendedUsers,
+        activeToday: totalUsers - suspendedUsers,
+        newThisWeek: 0,
       },
       listings: {
         total: totalListings,
+        pendingReview: pendingReviewListings,
         active: activeListings,
+        rejected: rejectedListings,
         exchanged: exchangedListings,
       },
       offers: {
@@ -212,9 +220,6 @@ export class AdminService implements OnModuleInit {
     };
   }
 
-  /**
-   * Get list of recent exchanges / meetings (all statuses for live monitor)
-   */
   async getRecentExchanges(limit = 50): Promise<any[]> {
     return this.meetingRepo.find({
       relations: { initiator: true, responder: true },
@@ -223,9 +228,6 @@ export class AdminService implements OnModuleInit {
     });
   }
 
-  /**
-   * Get list of reports (all or filtered by status)
-   */
   async getReports(status?: ReportStatus, limit = 50): Promise<Report[]> {
     const where: any = {};
     if (status) where.status = status;
@@ -237,19 +239,16 @@ export class AdminService implements OnModuleInit {
     });
   }
 
-  /**
-   * Get list of pending reports (moderation queue)
-   */
   async getPendingReports(limit = 20): Promise<Report[]> {
     return this.getReports(ReportStatus.PENDING, limit);
   }
 
-  /**
-   * Get all users with computed activity stats
-   */
-  async getAllUsers(search?: string, limit = 100): Promise<any[]> {
+  // ==================== FULL USER CRUD ====================
+
+  async getAllUsers(search?: string, limit = 200): Promise<any[]> {
     const users = await this.userRepo.find({
       relations: { city: true, listings: true },
+      order: { createdAt: 'DESC' },
       take: limit,
     });
     const reviews = await this.reviewRepo.find({
@@ -265,6 +264,7 @@ export class AdminService implements OnModuleInit {
           const q = search.toLowerCase();
           return (
             (u.displayName || '').toLowerCase().includes(q) ||
+            (u.email || '').toLowerCase().includes(q) ||
             (u.whatsappNumber || '').toLowerCase().includes(q) ||
             (u.city?.name || '').toLowerCase().includes(q)
           );
@@ -287,8 +287,13 @@ export class AdminService implements OnModuleInit {
       return {
         id: u.id,
         displayName: u.displayName,
+        email: u.email || '',
         whatsappNumber: u.whatsappNumber,
+        whatsappVerified: Boolean(u.whatsappVerified),
+        role: u.role || 'user',
+        isActive: u.isActive !== false,
         city: u.city?.name || 'Meknès',
+        cityId: u.city?.id || 1,
         listingsCount: u.listings?.length || 0,
         activeListingsCount:
           u.listings?.filter((l) => l.status === ListingStatus.ACTIVE).length ||
@@ -296,16 +301,229 @@ export class AdminService implements OnModuleInit {
         exchangesCount: exchanges,
         reviewsCount: userReviews.length,
         averageRating: avgRating,
+        createdAt: u.createdAt,
       };
     });
   }
 
-  /**
-   * Get all listings for back-office moderation
-   */
+  private normalizePhone(raw: string): string {
+    let digits = (raw || '').replace(/\D/g, '');
+    if (digits.startsWith('00212')) digits = digits.slice(2);
+    else if (digits.startsWith('0') && digits.length === 10)
+      digits = '212' + digits.slice(1);
+    else if (digits.length === 9 && /^[5-7]/.test(digits))
+      digits = '212' + digits;
+    if (!/^212\d{9}$/.test(digits)) {
+      throw new BadRequestException(
+        'Numéro marocain invalide (ex: 0612345678 ou +212612345678).',
+      );
+    }
+    return `+${digits}`;
+  }
+
+  async createUser(data: {
+    displayName: string;
+    email?: string;
+    password?: string;
+    whatsappNumber: string;
+    cityId?: number;
+    role?: string;
+    whatsappVerified?: boolean;
+  }) {
+    const displayName = (data.displayName || '').trim();
+    if (!displayName) {
+      throw new BadRequestException('Le nom complet est requis.');
+    }
+
+    const phone = this.normalizePhone(data.whatsappNumber);
+    const email = (data.email || '').trim().toLowerCase() || null;
+
+    if (email) {
+      const dupEmail = await this.userRepo.findOne({ where: { email } });
+      if (dupEmail) {
+        throw new ConflictException('Cette adresse e-mail est déjà utilisée.');
+      }
+    }
+
+    const dupPhone = await this.userRepo.findOne({
+      where: { whatsappNumber: phone },
+    });
+    if (dupPhone) {
+      throw new ConflictException('Ce numéro WhatsApp existe déjà.');
+    }
+
+    const city = await this.cityRepo.findOne({
+      where: { id: Number(data.cityId || 1) },
+    });
+
+    const user = this.userRepo.create({
+      displayName,
+      email,
+      passwordHash:
+        data.password && data.password.trim().length >= 6
+          ? hashPassword(data.password.trim())
+          : null,
+      whatsappNumber: phone,
+      whatsappVerified: data.whatsappVerified !== false,
+      role: data.role === 'admin' ? 'admin' : 'user',
+      isActive: true,
+      city: city || ({ id: 1 } as any),
+    });
+
+    const saved = await this.userRepo.save(user);
+    return {
+      id: saved.id,
+      displayName: saved.displayName,
+      email: saved.email || '',
+      whatsappNumber: saved.whatsappNumber,
+      whatsappVerified: saved.whatsappVerified,
+      role: saved.role,
+      isActive: saved.isActive,
+      city: city?.name || 'Meknès',
+    };
+  }
+
+  async updateUser(
+    userId: string,
+    data: {
+      displayName?: string;
+      email?: string;
+      password?: string;
+      whatsappNumber?: string;
+      cityId?: number;
+      role?: string;
+      isActive?: boolean;
+      whatsappVerified?: boolean;
+    },
+  ) {
+    const user = await this.userRepo.findOne({
+      where: { id: userId },
+      relations: { city: true },
+    });
+    if (!user) throw new NotFoundException('Utilisateur introuvable');
+
+    if (data.displayName !== undefined && data.displayName.trim()) {
+      user.displayName = data.displayName.trim();
+    }
+    if (data.email !== undefined) {
+      const cleanEmail = data.email.trim().toLowerCase() || null;
+      if (cleanEmail && cleanEmail !== user.email) {
+        const dup = await this.userRepo.findOne({ where: { email: cleanEmail } });
+        if (dup && dup.id !== user.id) {
+          throw new ConflictException('Adresse e-mail déjà utilisée.');
+        }
+      }
+      user.email = cleanEmail;
+    }
+    if (data.whatsappNumber !== undefined && data.whatsappNumber.trim()) {
+      const phone = this.normalizePhone(data.whatsappNumber);
+      if (phone !== user.whatsappNumber) {
+        const dup = await this.userRepo.findOne({
+          where: { whatsappNumber: phone },
+        });
+        if (dup && dup.id !== user.id) {
+          throw new ConflictException('Numéro WhatsApp déjà utilisé.');
+        }
+      }
+      user.whatsappNumber = phone;
+    }
+    if (data.password && data.password.trim().length >= 6) {
+      user.passwordHash = hashPassword(data.password.trim());
+    }
+    if (data.cityId !== undefined) {
+      const city = await this.cityRepo.findOne({ where: { id: Number(data.cityId) } });
+      if (city) user.city = city;
+    }
+    if (data.role !== undefined) {
+      user.role = data.role === 'admin' ? 'admin' : 'user';
+    }
+    if (data.isActive !== undefined) {
+      user.isActive = Boolean(data.isActive);
+    }
+    if (data.whatsappVerified !== undefined) {
+      user.whatsappVerified = Boolean(data.whatsappVerified);
+    }
+
+    const saved = await this.userRepo.save(user);
+    return {
+      id: saved.id,
+      displayName: saved.displayName,
+      email: saved.email || '',
+      whatsappNumber: saved.whatsappNumber,
+      whatsappVerified: saved.whatsappVerified,
+      role: saved.role,
+      isActive: saved.isActive,
+      city: saved.city?.name || 'Meknès',
+    };
+  }
+
+  async deleteUser(userId: string): Promise<{ message: string }> {
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) throw new NotFoundException('Utilisateur introuvable');
+
+    await this.dataSource.transaction(async (manager) => {
+      // Delete user's listings safely first
+      const userListings: Array<{ id: string }> = await manager.query(
+        `SELECT id FROM listings WHERE user_id = $1`,
+        [userId],
+      );
+      const listingIds = userListings.map((l) => l.id);
+
+      if (listingIds.length > 0) {
+        await manager
+          .query(`DELETE FROM favorites WHERE listing_id = ANY($1::uuid[])`, [listingIds])
+          .catch(() => {});
+        await manager
+          .query(`DELETE FROM reports WHERE reported_listing_id = ANY($1::uuid[])`, [listingIds])
+          .catch(() => {});
+        await manager
+          .query(`DELETE FROM offer_items WHERE listing_id = ANY($1::uuid[])`, [listingIds])
+          .catch(() => {});
+        await manager.query(`DELETE FROM listings WHERE id = ANY($1::uuid[])`, [listingIds]);
+      }
+
+      // Clean user-level dependencies
+      await manager.query(`DELETE FROM refresh_tokens WHERE user_id = $1`, [userId]).catch(() => {});
+      await manager.query(`DELETE FROM favorites WHERE user_id = $1`, [userId]).catch(() => {});
+      await manager.query(`DELETE FROM device_tokens WHERE user_id = $1`, [userId]).catch(() => {});
+      await manager.query(`DELETE FROM notifications WHERE user_id = $1`, [userId]).catch(() => {});
+      await manager.query(`DELETE FROM messages WHERE sender_id = $1`, [userId]).catch(() => {});
+      await manager
+        .query(`DELETE FROM reviews WHERE reviewer_id = $1 OR reviewee_id = $1`, [userId])
+        .catch(() => {});
+      await manager
+        .query(`DELETE FROM reports WHERE reporter_id = $1 OR reported_user_id = $1`, [userId])
+        .catch(() => {});
+      await manager
+        .query(`DELETE FROM meetings WHERE initiator_id = $1 OR responder_id = $1`, [userId])
+        .catch(() => {});
+      const userOffers: Array<{ id: string }> = await manager
+        .query(`SELECT id FROM offers WHERE initiator_id = $1 OR responder_id = $1`, [userId])
+        .catch(() => []);
+      if (userOffers.length > 0) {
+        const offerIds = userOffers.map((o) => o.id);
+        await manager
+          .query(`DELETE FROM messages WHERE offer_id = ANY($1::uuid[])`, [offerIds])
+          .catch(() => {});
+        await manager
+          .query(`DELETE FROM offer_items WHERE offer_id = ANY($1::uuid[])`, [offerIds])
+          .catch(() => {});
+        await manager
+          .query(`DELETE FROM offers WHERE id = ANY($1::uuid[])`, [offerIds])
+          .catch(() => {});
+      }
+
+      await manager.query(`DELETE FROM users WHERE id = $1`, [userId]);
+    });
+
+    return { message: `Utilisateur « ${user.displayName} » supprimé définitivement.` };
+  }
+
+  // ==================== PRE-PUBLICATION MODERATION & LISTINGS CRUD ====================
+
   async getAllListings(
     filters: { status?: string; category?: string; search?: string } = {},
-    limit = 100,
+    limit = 200,
   ): Promise<any[]> {
     const listings = await this.listingRepo.find({
       relations: { user: true, city: true },
@@ -315,7 +533,11 @@ export class AdminService implements OnModuleInit {
 
     return listings
       .filter((l) => {
-        if (filters.status && filters.status !== 'all' && l.status !== filters.status) {
+        if (
+          filters.status &&
+          filters.status !== 'all' &&
+          l.status !== filters.status
+        ) {
           return false;
         }
         if (
@@ -329,6 +551,7 @@ export class AdminService implements OnModuleInit {
           const q = filters.search.toLowerCase();
           const match =
             (l.title || '').toLowerCase().includes(q) ||
+            (l.titleAr || '').toLowerCase().includes(q) ||
             (l.description || '').toLowerCase().includes(q) ||
             (l.user?.displayName || '').toLowerCase().includes(q) ||
             (l.city?.name || '').toLowerCase().includes(q);
@@ -339,33 +562,146 @@ export class AdminService implements OnModuleInit {
       .map((l) => ({
         id: l.id,
         title: l.title,
+        titleAr: l.titleAr || '',
         description: l.description,
+        descriptionAr: l.descriptionAr || '',
+        wishesAr: l.wishesAr || [],
         category: l.category,
         condition: l.condition,
         status: l.status,
+        rejectionReason: l.rejectionReason || null,
         photos: l.photos || [],
         attributes: l.attributes || {},
         city: l.city?.name || 'Meknès',
         ownerName: l.user?.displayName || 'Membre',
+        ownerEmail: l.user?.email || '',
         ownerPhone: l.user?.whatsappNumber || '',
         ownerId: l.user?.id || '',
         createdAt: l.createdAt,
       }));
   }
 
+  async getPendingListings(limit = 100): Promise<any[]> {
+    return this.getAllListings({ status: ListingStatus.PENDING_REVIEW }, limit);
+  }
+
+  async approveListing(listingId: string): Promise<Listing> {
+    const listing = await this.listingRepo.findOne({
+      where: { id: listingId },
+      relations: { user: true, city: true },
+    });
+    if (!listing) throw new NotFoundException('Annonce introuvable');
+
+    listing.status = ListingStatus.ACTIVE;
+    listing.rejectionReason = null;
+
+    // Ensure Arabic translation is ready before publishing
+    if (!listing.titleAr || !this.translationService.isAlreadyArabic(listing.titleAr)) {
+      const wishes = Array.isArray(listing.attributes?.wishes)
+        ? listing.attributes.wishes.map((w: any) => String(w || '').trim()).filter(Boolean)
+        : [];
+      const ar = await this.translationService.translateListingFields({
+        title: listing.title,
+        description: listing.description,
+        wishes,
+      });
+      listing.titleAr = ar.titleAr || listing.title;
+      listing.descriptionAr = ar.descriptionAr || listing.description || '';
+      listing.wishesAr = ar.wishesAr;
+    }
+
+    const saved = await this.listingRepo.save(listing);
+
+    if (listing.user?.id) {
+      await this.notificationsService
+        .notifyUser(
+          listing.user.id,
+          'listing_approved',
+          'Annonce approuvée et publiée !',
+          `Votre annonce « ${listing.title} » a été validée par l'équipe Trocly et est maintenant visible.`,
+          { listingId: listing.id, route: '/my-listings' },
+        )
+        .catch(() => {});
+    }
+
+    return saved;
+  }
+
+  async rejectListing(listingId: string, reason?: string): Promise<Listing> {
+    const listing = await this.listingRepo.findOne({
+      where: { id: listingId },
+      relations: { user: true },
+    });
+    if (!listing) throw new NotFoundException('Annonce introuvable');
+
+    listing.status = ListingStatus.REJECTED;
+    listing.rejectionReason =
+      (reason || '').trim() ||
+      'Annonce non conforme aux règles de la communauté Trocly.';
+    const saved = await this.listingRepo.save(listing);
+
+    if (listing.user?.id) {
+      await this.notificationsService
+        .notifyUser(
+          listing.user.id,
+          'listing_rejected',
+          'Annonce refusée par la modération',
+          `Votre annonce « ${listing.title} » n'a pas été publiée. Motif : ${listing.rejectionReason}`,
+          { listingId: listing.id, route: '/my-listings' },
+        )
+        .catch(() => {});
+    }
+
+    return saved;
+  }
+
   async updateListingStatus(
     listingId: string,
     status: ListingStatus,
   ): Promise<Listing> {
+    if (status === ListingStatus.ACTIVE) {
+      return this.approveListing(listingId);
+    }
     const listing = await this.listingRepo.findOne({ where: { id: listingId } });
     if (!listing) throw new NotFoundException('Annonce introuvable');
     listing.status = status;
     return this.listingRepo.save(listing);
   }
 
-  /**
-   * Get top users by exchanges & rating
-   */
+  async deleteListing(listingId: string): Promise<{ message: string }> {
+    const listing = await this.listingRepo.findOne({
+      where: { id: listingId },
+      relations: { user: true },
+    });
+    if (!listing) throw new NotFoundException('Annonce introuvable');
+
+    await this.dataSource.transaction(async (manager) => {
+      await manager
+        .query(`DELETE FROM favorites WHERE listing_id = $1`, [listingId])
+        .catch(() => {});
+      await manager
+        .query(`DELETE FROM reports WHERE reported_listing_id = $1`, [listingId])
+        .catch(() => {});
+      await manager
+        .query(
+          `UPDATE offers SET status = 'cancelled' WHERE id IN (SELECT offer_id FROM offer_items WHERE listing_id = $1) AND status IN ('pending', 'countered')`,
+          [listingId],
+        )
+        .catch(() => {});
+      await manager
+        .query(`DELETE FROM offer_items WHERE listing_id = $1`, [listingId])
+        .catch(() => {});
+      await manager.query(`DELETE FROM listings WHERE id = $1`, [listingId]);
+    });
+
+    return { message: `Annonce « ${listing.title} » supprimée définitivement.` };
+  }
+
+  async translateAllListings(): Promise<{ translatedCount: number }> {
+    const translatedCount = await this.listingsService.backfillArabicTranslations();
+    return { translatedCount };
+  }
+
   async getTopUsers(limit = 10): Promise<any[]> {
     const all = await this.getAllUsers(undefined, 100);
     return all
@@ -378,9 +714,6 @@ export class AdminService implements OnModuleInit {
       .slice(0, limit);
   }
 
-  /**
-   * Live system diagnostics for the Web Admin Panel
-   */
   async getSystemHealth() {
     const t0 = Date.now();
     await this.dataSource.query('SELECT 1');
@@ -409,9 +742,6 @@ export class AdminService implements OnModuleInit {
     };
   }
 
-  /**
-   * Get popular categories
-   */
   async getPopularCategories(limit = 10): Promise<any[]> {
     const listings = await this.listingRepo.find();
     const categoryCount = new Map();

@@ -1,4 +1,13 @@
-import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn, OneToMany, type Relation } from 'typeorm';
+import {
+  Entity,
+  PrimaryGeneratedColumn,
+  Column,
+  ManyToOne,
+  JoinColumn,
+  OneToMany,
+  CreateDateColumn,
+  type Relation,
+} from 'typeorm';
 import { City } from '../cities/city.entity';
 import { Listing } from '../listings/listing.entity';
 
@@ -10,16 +19,38 @@ export class User {
   @Column({ unique: true, name: 'whatsapp_number' })
   whatsappNumber: string;
 
+  @Column({ unique: true, nullable: true })
+  email: string | null;
+
+  @Column({ name: 'password_hash', type: 'text', nullable: true })
+  passwordHash: string | null;
+
+  @Column({ name: 'whatsapp_verified', default: false })
+  whatsappVerified: boolean;
+
+  @Column({ default: 'user' })
+  role: string;
+
+  @Column({ name: 'is_active', default: true })
+  isActive: boolean;
+
   @Column({ name: 'display_name' })
   displayName: string;
 
   @Column({ nullable: true })
   photo: string;
 
-  @ManyToOne(() => City, city => city.users)
+  @ManyToOne(() => City, (city) => city.users)
   @JoinColumn({ name: 'main_city_id' })
   city: Relation<City>;
 
   @OneToMany(() => Listing, (listing: Listing) => listing.user)
   listings: Relation<Listing>[];
+
+  @CreateDateColumn({
+    name: 'created_at',
+    type: 'timestamptz',
+    default: () => 'CURRENT_TIMESTAMP',
+  })
+  createdAt: Date;
 }
