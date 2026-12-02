@@ -356,6 +356,146 @@ export class AuthService implements OnModuleInit {
     };
   }
 
+  /**
+   * 1-Click Google Sign-In:
+   * - Verifies Google OAuth idToken (oauth2.googleapis.com/tokeninfo) or accessToken (googleapis.com/oauth2/v3/userinfo)
+   * - In local/offline demo mode (OTP_PROVIDER=mock or NODE_ENV!=production), also supports instant offline Google picker
+   * - Automatically creates or links the user by email with zero password and zero OTP!
+   */
+  async loginWithGoogle(data: {
+    idToken?: string;
+    accessToken?: string;
+    email?: string;
+    displayName?: string;
+    photoUrl?: string;
+    cityId?: number;
+  }) {
+    let verifiedEmail = '';
+    let verifiedName = '';
+    let verifiedPicture = '';
+
+    // 1. Verify real Google ID Token if provided
+    if (data.idToken && data.idToken.trim()) {
+      try {
+        const res = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(data.idToken.trim())}`,
+          { signal: AbortSignal.timeout(6000) },
+        );
+        if (!res.ok) {
+          throw new UnauthorizedException('Jeton Google (idToken) invalide ou expiré.');
+        }
+        const info: any = await res.json();
+        const expectedClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+        if (expectedClientId && info.aud && info.aud !== expectedClientId) {
+          throw new UnauthorizedException('Audience Google Client ID non autorisée.');
+        }
+        verifiedEmail = (info.email || '').toString().trim().toLowerCase();
+        verifiedName = (info.name || info.given_name || '').toString().trim();
+        verifiedPicture = (info.picture || '').toString().trim();
+      } catch (err: any) {
+        if (err instanceof UnauthorizedException) throw err;
+        throw new UnauthorizedException(
+          `Impossible de vérifier le jeton Google : ${err?.message || err}`,
+        );
+      }
+    }
+    // 2. Verify real Google OAuth2 Access Token if provided
+    else if (data.accessToken && data.accessToken.trim()) {
+      try {
+        const res = await fetch(
+          'https://www.googleapis.com/oauth2/v3/userinfo',
+          {
+            headers: { Authorization: `Bearer ${data.accessToken.trim()}` },
+            signal: AbortSignal.timeout(6000),
+          },
+        );
+        if (!res.ok) {
+          throw new UnauthorizedException('Access token Google invalide ou expiré.');
+        }
+        const info: any = await res.json();
+        verifiedEmail = (info.email || '').toString().trim().toLowerCase();
+        verifiedName = (info.name || info.given_name || '').toString().trim();
+        verifiedPicture = (info.picture || '').toString().trim();
+      } catch (err: any) {
+        if (err instanceof UnauthorizedException) throw err;
+        throw new UnauthorizedException(
+          `Impossible de vérifier le compte Google : ${err?.message || err}`,
+        );
+      }
+    }
+    // 3. Instant 1-Click Google Account Chooser fallback (works offline & when OAuth popup isn't configured)
+    else {
+      const allowQuickGoogle =
+        this.FREE_OTP_MODE ||
+        process.env.OTP_PROVIDER === 'mock' ||
+        process.env.NODE_ENV !== 'production';
+      if (!allowQuickGoogle) {
+        throw new BadRequestException('Jeton Google requis.');
+      }
+      verifiedEmail = (data.email || '').trim().toLowerCase();
+      verifiedName = (data.displayName || '').trim();
+      verifiedPicture = (data.photoUrl || '').trim();
+    }
+
+    if (!verifiedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(verifiedEmail)) {
+      throw new BadRequestException('Adresse e-mail Google invalide.');
+    }
+
+    let user = await this.usersService.findByEmail(verifiedEmail);
+
+    if (user) {
+      if (user.isActive === false) {
+        throw new ForbiddenException(
+          'Votre compte a été suspendu par un administrateur.',
+        );
+      }
+      let changed = false;
+      if (!user.whatsappVerified) {
+        user.whatsappVerified = true;
+        changed = true;
+      }
+      if (!user.photo && verifiedPicture) {
+        user.photo = verifiedPicture;
+        changed = true;
+      }
+      if (changed) {
+        user = await this.usersService.save(user);
+      }
+    } else {
+      const fallbackName =
+        verifiedName ||
+        verifiedEmail
+          .split('@')[0]
+          .replace(/[._-]+/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+      const syntheticWhatsapp = `google:${createHash('sha1')
+        .update(verifiedEmail)
+        .digest('hex')
+        .slice(0, 14)}`;
+
+      user = await this.usersService.create({
+        email: verifiedEmail,
+        displayName: fallbackName || 'Membre Google',
+        whatsappNumber: syntheticWhatsapp,
+        whatsappVerified: true,
+        passwordHash: null,
+        photo: verifiedPicture || undefined,
+        role: 'user',
+        isActive: true,
+        city: { id: Number(data.cityId) || 1 } as any,
+      });
+      user = (await this.usersService.findById(user.id)) || user;
+    }
+
+    const tokens = await this.generateTokens(user);
+    return {
+      ...tokens,
+      requiresWhatsappVerification: false,
+      provider: 'google',
+      user: sanitizeUser(user),
+    };
+  }
+
   async getMe(userId: string) {
     const user = await this.usersService.findById(userId);
     if (!user) {

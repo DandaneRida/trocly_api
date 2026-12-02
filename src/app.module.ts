@@ -26,6 +26,7 @@ import { UploadModule } from './upload/upload.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { FavoritesModule } from './favorites/favorites.module';
 import { WishlistsModule } from './wishlists/wishlists.module';
+import { CyclesModule } from './cycles/cycles.module';
 
 @Module({
   imports: [
@@ -73,6 +74,7 @@ import { WishlistsModule } from './wishlists/wishlists.module';
     NotificationsModule,
     FavoritesModule,
     WishlistsModule,
+    CyclesModule,
   ],
   controllers: [HealthController],
   providers: [

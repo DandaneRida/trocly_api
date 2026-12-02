@@ -225,6 +225,35 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
   }
 
+  /**
+   * Broadcast a real-time 3-Way Barter Cycle event (proposed / accepted / rejected / message / completed)
+   * to all 3 participants' personal rooms.
+   */
+  emitCycleUpdated(payload: {
+    action: 'proposed' | 'accepted' | 'rejected' | 'message' | 'completed';
+    cycleId: string;
+    actorId?: string;
+    actorName?: string;
+    cycle: any;
+    participantIds: Array<string | undefined | null>;
+  }) {
+    if (!this.server) return;
+    const wire = {
+      action: payload.action,
+      cycleId: payload.cycleId,
+      actorId: payload.actorId || '',
+      actorName: payload.actorName || 'Membre',
+      cycle: payload.cycle,
+      timestamp: new Date().toISOString(),
+    };
+    const uniqueUsers = new Set(
+      (payload.participantIds || []).filter((id): id is string => Boolean(id)),
+    );
+    for (const uid of uniqueUsers) {
+      this.server.to(`user-${uid}`).emit('cycle-updated', wire);
+    }
+  }
+
   @SubscribeMessage('typing')
   handleTyping(
     @ConnectedSocket() client: Socket,

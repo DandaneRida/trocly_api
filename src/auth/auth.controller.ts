@@ -49,6 +49,25 @@ export class AuthController {
   }
 
   /**
+   * 1-Click Google Sign-In (verifies Google idToken/accessToken, zero password required)
+   */
+  @Post('google')
+  @RateLimit(15, 60_000)
+  async googleSignIn(
+    @Body()
+    body: {
+      idToken?: string;
+      accessToken?: string;
+      email?: string;
+      displayName?: string;
+      photoUrl?: string;
+      cityId?: number;
+    },
+  ) {
+    return this.authService.loginWithGoogle(body || {});
+  }
+
+  /**
    * Request a 6-digit WhatsApp OTP to reset forgotten password
    */
   @Post('forgot-password')
