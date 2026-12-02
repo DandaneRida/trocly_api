@@ -49,6 +49,30 @@ export class AuthController {
   }
 
   /**
+   * Request a 6-digit WhatsApp OTP to reset forgotten password
+   */
+  @Post('forgot-password')
+  @RateLimit(5, 60_000)
+  async forgotPassword(@Body('email') email: string) {
+    return this.authService.forgotPassword(email);
+  }
+
+  /**
+   * Verify WhatsApp reset code and set a new password
+   */
+  @Post('reset-password')
+  @RateLimit(10, 60_000)
+  async resetPassword(
+    @Body() body: { email: string; code: string; newPassword: string },
+  ) {
+    return this.authService.resetPassword(
+      body?.email,
+      body?.code,
+      body?.newPassword,
+    );
+  }
+
+  /**
    * Validate persisted session and return current user profile
    */
   @UseGuards(JwtAuthGuard)

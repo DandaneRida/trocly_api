@@ -367,6 +367,122 @@ export class AuthService implements OnModuleInit {
     return sanitizeUser(user);
   }
 
+  private maskPhone(phone: string): string {
+    const digits = (phone || '').replace(/\D/g, '');
+    if (digits.length < 6) return '+212 ••••••••';
+    return `+${digits.slice(0, 4)}•••••${digits.slice(-2)}`;
+  }
+
+  /**
+   * Step 1 of Forgotten Password: look up account by email and send a 6-digit OTP to its WhatsApp number.
+   */
+  async forgotPassword(emailRaw: string): Promise<{
+    message: string;
+    messageAr: string;
+    maskedPhone: string;
+    whatsappSent: boolean;
+  }> {
+    const email = (emailRaw || '').trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('Adresse e-mail invalide.');
+    }
+
+    const user = await this.usersService.findByEmail(email);
+    if (!user) {
+      throw new BadRequestException(
+        'Aucun compte trouvé avec cette adresse e-mail.',
+      );
+    }
+    if (user.isActive === false) {
+      throw new ForbiddenException(
+        'Votre compte a été suspendu par un administrateur.',
+      );
+    }
+    if (!user.whatsappNumber) {
+      throw new BadRequestException(
+        'Aucun numéro WhatsApp associé à ce compte.',
+      );
+    }
+
+    const normalizedDigits = this.normalizeMoroccanPhone(user.whatsappNumber);
+    const otp = this.generateOTP();
+    const ttlMs = 600_000; // 10 minutes
+    await this.cacheManager.set(`reset_otp_${email}`, otp, ttlMs);
+
+    const metaResult = await this.sendViaMetaWhatsApp(normalizedDigits, otp);
+    if (!metaResult.sent || process.env.NODE_ENV !== 'production') {
+      this.logger.log(
+        `[PASSWORD RESET OTP] Code pour ${email} (+${normalizedDigits}) : ${otp} (valable 10 min)`,
+      );
+    }
+
+    const maskedPhone = this.maskPhone(normalizedDigits);
+    return {
+      message: `Code de réinitialisation envoyé sur votre WhatsApp (${maskedPhone}). Valable 10 minutes.`,
+      messageAr: `تم إرسال رمز إعادة التعيين إلى واتساب الخاص بك (${maskedPhone}). صالح لمدة 10 دقائق.`,
+      maskedPhone,
+      whatsappSent: metaResult.sent,
+    };
+  }
+
+  /**
+   * Step 2 of Forgotten Password: verify the 6-digit OTP and replace the user's password hash.
+   */
+  async resetPassword(
+    emailRaw: string,
+    codeRaw: string,
+    newPasswordRaw: string,
+  ): Promise<{ success: boolean; message: string; messageAr: string }> {
+    const email = (emailRaw || '').trim().toLowerCase();
+    const code = (codeRaw || '').trim();
+    const newPassword = (newPasswordRaw || '').trim();
+
+    if (!email || !code) {
+      throw new BadRequestException('E-mail et code de vérification requis.');
+    }
+    if (newPassword.length < 6) {
+      throw new BadRequestException(
+        'Le nouveau mot de passe doit contenir au moins 6 caractères.',
+      );
+    }
+
+    const user = await this.usersService.findByEmail(email);
+    if (!user) {
+      throw new BadRequestException(
+        'Aucun compte trouvé avec cette adresse e-mail.',
+      );
+    }
+    if (user.isActive === false) {
+      throw new ForbiddenException(
+        'Votre compte a été suspendu par un administrateur.',
+      );
+    }
+
+    const savedOtp = await this.cacheManager.get<string>(`reset_otp_${email}`);
+    const isValid = this.FREE_OTP_MODE
+      ? code === '123456' || (savedOtp != null && code === savedOtp)
+      : savedOtp != null && code === savedOtp;
+
+    if (!isValid) {
+      throw new UnauthorizedException(
+        'Code de réinitialisation invalide ou expiré.',
+      );
+    }
+
+    await this.cacheManager.del(`reset_otp_${email}`);
+    user.passwordHash = hashPassword(newPassword);
+    user.whatsappVerified = true;
+    await this.usersService.save(user);
+
+    return {
+      success: true,
+      message:
+        'Mot de passe réinitialisé avec succès ! Vous pouvez maintenant vous connecter.',
+      messageAr:
+        'تم تغيير كلمة المرور بنجاح! يمكنك تسجيل الدخول الآن.',
+    };
+  }
+
   // ==================== OTP ENDPOINTS ====================
 
   async sendOtp(

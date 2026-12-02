@@ -19,6 +19,8 @@ describe('AuthService — Meta WhatsApp Cloud API OTP', () => {
   } as any;
   const mockUsers = {
     findByWhatsapp: jest.fn(async () => null),
+    findByEmail: jest.fn(async () => null),
+    save: jest.fn(async (u: any) => u),
   } as any;
   const mockRefreshRepo = {
     create: jest.fn((v) => v),
@@ -118,5 +120,40 @@ describe('AuthService — Meta WhatsApp Cloud API OTP', () => {
 
     const verifyRes = await service.verifyOtp('0675629431', savedOtp);
     expect(verifyRes.accessToken).toBe('signed-jwt-token');
+  });
+
+  it('sends WhatsApp reset OTP and resets password hash via forgotPassword + resetPassword', async () => {
+    const fakeUser: any = {
+      id: 'user-reset-1',
+      email: 'ahmed@trocly.ma',
+      whatsappNumber: '+212675629431',
+      whatsappVerified: true,
+      isActive: true,
+      passwordHash: 'old-hash',
+    };
+    mockUsers.findByEmail.mockResolvedValueOnce(fakeUser);
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ messages: [{ id: 'wamid.RESET' }] }),
+    })) as any;
+
+    const forgotRes = await service.forgotPassword('ahmed@trocly.ma');
+    expect(forgotRes.whatsappSent).toBe(true);
+    expect(forgotRes.maskedPhone).toContain('31');
+
+    const resetOtp = store.get('reset_otp_ahmed@trocly.ma')!;
+    expect(resetOtp).toMatch(/^\d{6}$/);
+
+    mockUsers.findByEmail.mockResolvedValueOnce(fakeUser);
+    const resetRes = await service.resetPassword(
+      'ahmed@trocly.ma',
+      resetOtp,
+      'NouveauPass2026!',
+    );
+    expect(resetRes.success).toBe(true);
+    expect(fakeUser.passwordHash).not.toBe('old-hash');
+    expect(fakeUser.passwordHash).toContain(':');
+    expect(store.has('reset_otp_ahmed@trocly.ma')).toBe(false);
   });
 });
