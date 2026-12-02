@@ -312,4 +312,44 @@ describe('Trocly Full Integration Flow (e2e)', () => {
       .expect(200);
     expect(adminDash.body.users.total).toBeGreaterThanOrEqual(2);
   });
+
+  it('8. Updates own profile (PATCH /users/me), computes eco/badges, and serves GET /admin/ai-cycles', async () => {
+    const meBefore = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .expect(200);
+    const userAId = meBefore.body.id;
+    expect(userAId).toBeTruthy();
+
+    const updated = await request(app.getHttpServer())
+      .patch('/users/me')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({
+        displayName: 'User A Updated',
+        cityId: validCityId,
+        photo: '/uploads/test-avatar.png',
+      })
+      .expect(200);
+    expect(updated.body.displayName).toBe('User A Updated');
+    expect(updated.body.photo).toBe('/uploads/test-avatar.png');
+    expect(updated.body.passwordHash).toBeUndefined();
+
+    const pub = await request(app.getHttpServer())
+      .get(`/users/${userAId}/public-profile`)
+      .expect(200);
+    expect(pub.body.displayName).toBe('User A Updated');
+    expect(pub.body.eco).toBeDefined();
+    expect(typeof pub.body.eco.co2SavedKg).toBe('number');
+    expect(pub.body.eco.itemsReused).toBeGreaterThanOrEqual(1);
+    expect(Array.isArray(pub.body.badges)).toBe(true);
+
+    const aiCycles = await request(app.getHttpServer())
+      .get('/admin/ai-cycles')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .expect(200);
+    expect(aiCycles.body.moderation).toBeDefined();
+    expect(Array.isArray(aiCycles.body.rejectedListings)).toBe(true);
+    expect(Array.isArray(aiCycles.body.activeCycles)).toBe(true);
+    expect(Array.isArray(aiCycles.body.detectedCycles)).toBe(true);
+  });
 });

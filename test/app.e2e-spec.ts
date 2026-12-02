@@ -16,11 +16,18 @@ describe('AppController (e2e)', () => {
     await app.init();
   });
 
-  it('/ (GET)', () => {
-    return request(app.getHttpServer())
-      .get('/')
-      .expect(200)
-      .expect('Hello World!');
+  it('/ (GET) and /health (GET)', async () => {
+    const rootRes = await request(app.getHttpServer()).get('/').expect(200);
+    expect(rootRes.body).toMatchObject({
+      status: 'ok',
+      service: 'trocly_api',
+      version: '2.0',
+    });
+
+    const healthRes = await request(app.getHttpServer())
+      .get('/health')
+      .expect(200);
+    expect(healthRes.body.status).toBe('ok');
   });
 
   afterEach(async () => {
