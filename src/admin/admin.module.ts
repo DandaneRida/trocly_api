@@ -14,6 +14,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { ListingsModule } from '../listings/listings.module';
 import { MessagesModule } from '../messages/messages.module';
 import { Wishlist } from '../wishlists/wishlist.entity';
+import { CycleOffer } from '../cycles/cycle-offer.entity';
+import { CyclesModule } from '../cycles/cycles.module';
 
 @Module({
   imports: [
@@ -26,11 +28,13 @@ import { Wishlist } from '../wishlists/wishlist.entity';
       Report,
       City,
       Wishlist,
+      CycleOffer,
     ]),
     AuthModule,
     NotificationsModule,
     ListingsModule,
     MessagesModule,
+    CyclesModule,
   ],
   providers: [AdminService],
   controllers: [AdminController],

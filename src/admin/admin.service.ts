@@ -17,6 +17,8 @@ import { Review } from '../reviews/review.entity';
 import { Report, ReportStatus } from '../reports/report.entity';
 import { City } from '../cities/city.entity';
 import { Wishlist } from '../wishlists/wishlist.entity';
+import { CycleOffer } from '../cycles/cycle-offer.entity';
+import { CyclesService } from '../cycles/cycles.service';
 import { hashPassword, verifyPassword } from '../auth/auth.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
@@ -36,6 +38,7 @@ export class AdminService implements OnModuleInit {
     @InjectRepository(Report) private reportRepo: Repository<Report>,
     @InjectRepository(City) private cityRepo: Repository<City>,
     @InjectRepository(Wishlist) private wishlistRepo: Repository<Wishlist>,
+    @InjectRepository(CycleOffer) private cycleRepo: Repository<CycleOffer>,
     private dataSource: DataSource,
     private jwtService: JwtService,
     private notificationsService: NotificationsService,
@@ -43,6 +46,7 @@ export class AdminService implements OnModuleInit {
     private translationService: TranslationService,
     private moderationService: ContentModerationService,
     private externalChatService: ExternalChatService,
+    private cyclesService: CyclesService,
   ) {}
 
   async loginAdmin(email: string, password: string) {
@@ -718,6 +722,64 @@ export class AdminService implements OnModuleInit {
           (a.exchangesCount * 3 + a.listingsCount),
       )
       .slice(0, limit);
+  }
+
+  async getAiAndCyclesOverview() {
+    const moderation = this.moderationService.getStats();
+    const rejectedListings = await this.listingRepo.find({
+      where: { status: ListingStatus.REJECTED },
+      relations: { user: true, city: true },
+      order: { createdAt: 'DESC' },
+      take: 25,
+    });
+    const activeCycles = await this.cycleRepo
+      .find({
+        relations: {
+          userA: true,
+          userB: true,
+          userC: true,
+          listingA: { city: true },
+          listingB: { city: true },
+          listingC: { city: true },
+        },
+        order: { updatedAt: 'DESC' },
+        take: 30,
+      })
+      .catch(() => []);
+    const detectedCycles = await this.cyclesService
+      .detectCyclesForUser('admin-overview', 15)
+      .catch(() => []);
+
+    return {
+      moderation,
+      rejectedListings: rejectedListings.map((l) => ({
+        id: l.id,
+        title: l.title,
+        category: l.category,
+        rejectionReason: l.rejectionReason,
+        userName: l.user?.displayName || 'Membre',
+        city: l.city?.name || 'Meknès',
+        createdAt: l.createdAt,
+      })),
+      activeCycles: activeCycles.map((c) => ({
+        id: c.id,
+        status: c.status,
+        matchScore: c.matchScore,
+        acceptedCount:
+          (c.acceptedByA ? 1 : 0) +
+          (c.acceptedByB ? 1 : 0) +
+          (c.acceptedByC ? 1 : 0),
+        userA: c.userA?.displayName || 'A',
+        listingA: c.listingA?.title || '',
+        userB: c.userB?.displayName || 'B',
+        listingB: c.listingB?.title || '',
+        userC: c.userC?.displayName || 'C',
+        listingC: c.listingC?.title || '',
+        meetingPoint: c.suggestedMeetingPoint?.name || '—',
+        updatedAt: c.updatedAt,
+      })),
+      detectedCycles,
+    };
   }
 
   async getSystemHealth() {

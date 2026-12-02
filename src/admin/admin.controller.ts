@@ -35,6 +35,12 @@ export class AdminController {
     return this.adminService.getSystemHealth();
   }
 
+  @UseGuards(JwtAuthGuard)
+  @Get('ai-cycles')
+  async getAiAndCycles() {
+    return this.adminService.getAiAndCyclesOverview();
+  }
+
   // ==================== USERS CRUD ====================
 
   @UseGuards(JwtAuthGuard)

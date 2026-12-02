@@ -1,9 +1,11 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User } from './user.entity';
 import { Listing, ListingStatus } from '../listings/listing.entity';
 import { Review } from '../reviews/review.entity';
+import { City } from '../cities/city.entity';
+import { sanitizeUser } from '../auth/auth.service';
 
 // Estimated environmental savings per reused item (kg CO2 avoided / kg waste avoided)
 const ECO_FACTORS: Record<string, { co2: number; waste: number }> = {
@@ -22,7 +24,38 @@ export class ProfileService {
     @InjectRepository(User) private userRepo: Repository<User>,
     @InjectRepository(Listing) private listingRepo: Repository<Listing>,
     @InjectRepository(Review) private reviewRepo: Repository<Review>,
+    @InjectRepository(City) private cityRepo: Repository<City>,
   ) {}
+
+  async updateMe(
+    userId: string,
+    body: { displayName?: string; cityId?: number; photo?: string },
+  ) {
+    const user = await this.userRepo.findOne({
+      where: { id: userId },
+      relations: { city: true },
+    });
+    if (!user) throw new NotFoundException('Utilisateur introuvable.');
+
+    if (body.displayName !== undefined) {
+      const cleanName = body.displayName.trim();
+      if (cleanName.length < 2) {
+        throw new BadRequestException('Le nom doit contenir au moins 2 caractères.');
+      }
+      user.displayName = cleanName.slice(0, 80);
+    }
+    if (body.cityId !== undefined) {
+      const city = await this.cityRepo.findOne({ where: { id: Number(body.cityId) } });
+      if (!city) throw new BadRequestException('Ville introuvable.');
+      user.city = city;
+    }
+    if (body.photo !== undefined) {
+      user.photo = body.photo.trim();
+    }
+
+    const saved = await this.userRepo.save(user);
+    return sanitizeUser(saved);
+  }
 
   async getPublicProfile(userId: string) {
     const user = await this.userRepo.findOne({
