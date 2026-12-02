@@ -401,6 +401,118 @@ export class ContentModerationService {
     };
   }
 
+  /**
+   * AI Photo Autofill: Gemini Vision analyses a product photo and proposes
+   * title, category, condition and a bilingual description (FR + AR) + wishes.
+   * Unsafe photos (weapons, drugs, violence...) are rejected before any suggestion.
+   */
+  async analyzeListingPhoto(
+    buffer: Buffer,
+    mimeType = 'image/jpeg',
+  ): Promise<{
+    title: string;
+    titleAr: string;
+    category: string;
+    condition: string;
+    description: string;
+    descriptionAr: string;
+    brand: string;
+    suggestedWishes: string[];
+    provider: string;
+  }> {
+    const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!geminiKey) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'AI_AUTOFILL_UNAVAILABLE',
+        message: "L'assistant photo IA nécessite une clé GEMINI_API_KEY.",
+        messageAr: 'مساعد الصور الذكي يتطلب مفتاح Gemini.',
+      });
+    }
+
+    const prepared = await this.prepareImageForVision(buffer, mimeType);
+    const prompt = [
+      'You are the listing assistant of Trocly, a Moroccan peer-to-peer barter app (no prices).',
+      'Look at the photo of the item and fill a listing. Reply ONLY valid JSON:',
+      '{"safe":boolean,"category":"Vêtements"|"Électronique"|"Maison"|"Véhicules"|"Sport"|"Livres"|"Bricolage",',
+      '"condition":"neuf"|"comme_neuf"|"tres_bon"|"bon"|"use",',
+      '"title":string (French, max 60 chars),"titleAr":string (Arabic),',
+      '"description":string (French, 1-2 factual sentences, no price),"descriptionAr":string (Arabic),',
+      '"brand":string (empty if unknown),"suggestedWishes":string[] (2-3 French barter ideas),',
+      '"reasonFr":string,"reasonAr":string}',
+      'Set safe=false for weapons, drugs, violence, nudity, explosives or counterfeit goods.',
+    ].join('\n');
+
+    let lastErr = '';
+    for (const model of this.geminiModels) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: prompt },
+                  { inlineData: { mimeType: prepared.mimeType, data: prepared.base64 } },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!res.ok) {
+          lastErr = `${model} HTTP ${res.status}`;
+          continue;
+        }
+        const data: any = await res.json();
+        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const match = txt.match(/\{[\s\S]*\}/);
+        if (!match) continue;
+        const p = JSON.parse(match[0]);
+
+        if (p.safe === false) {
+          throw new BadRequestException({
+            statusCode: 400,
+            error: 'IMAGE_BLOCKED_BY_AI_MODERATION',
+            moderationCategory: 'illegal_or_harmful',
+            message: `Image refusée par la modération IA : ${p.reasonFr || 'contenu interdit'}`,
+            messageAr: `تم رفض الصورة: ${p.reasonAr || 'محتوى ممنوع'}`,
+          });
+        }
+
+        const categories = ['Vêtements', 'Électronique', 'Maison', 'Véhicules', 'Sport', 'Livres', 'Bricolage'];
+        const conditions = ['neuf', 'comme_neuf', 'tres_bon', 'bon', 'use'];
+        return {
+          title: String(p.title || '').slice(0, 80),
+          titleAr: String(p.titleAr || ''),
+          category: categories.includes(p.category) ? p.category : 'Maison',
+          condition: conditions.includes(p.condition) ? p.condition : 'bon',
+          description: String(p.description || ''),
+          descriptionAr: String(p.descriptionAr || ''),
+          brand: String(p.brand || ''),
+          suggestedWishes: Array.isArray(p.suggestedWishes)
+            ? p.suggestedWishes.map((w: any) => String(w)).filter(Boolean).slice(0, 3)
+            : [],
+          provider: `gemini-vision:${model}`,
+        };
+      } catch (err: any) {
+        if (err instanceof BadRequestException) throw err;
+        lastErr = `${model} ${err?.message || err}`;
+      }
+    }
+
+    throw new BadRequestException({
+      statusCode: 400,
+      error: 'AI_AUTOFILL_FAILED',
+      message: `Analyse IA indisponible pour le moment (${lastErr}).`,
+      messageAr: 'تحليل الذكاء الاصطناعي غير متاح حالياً.',
+    });
+  }
+
   async evaluateImageUrl(imageUrl: string, contextText = ''): Promise<ModerationVerdict> {
     const cleanUrl = (imageUrl || '').trim();
     if (!cleanUrl.startsWith('http://') && !cleanUrl.startsWith('https://')) {

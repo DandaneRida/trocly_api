@@ -27,6 +27,21 @@ export class ListingsController {
    * Feature 1 - Live LLM Content & Image Moderation preview endpoint
    * POST /listings/moderate-preview
    */
+  /**
+   * AI Photo Autofill — POST /listings/ai-autofill { imageBase64, mimeType }
+   */
+  @Post('ai-autofill')
+  async aiAutofill(@Body() body: { imageBase64?: string; mimeType?: string }) {
+    if (!body?.imageBase64) {
+      throw new BadRequestException('imageBase64 requis');
+    }
+    const buf = Buffer.from(body.imageBase64, 'base64');
+    return this.moderationService.analyzeListingPhoto(
+      buf,
+      body.mimeType || 'image/jpeg',
+    );
+  }
+
   @Post('moderate-preview')
   async moderatePreview(
     @Body()
