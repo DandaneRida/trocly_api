@@ -2,8 +2,12 @@ import {
   Injectable,
   OnModuleInit,
   BadRequestException,
+  ConflictException,
   NotFoundException,
   ForbiddenException,
+  Inject,
+  Optional,
+  forwardRef,
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -15,6 +19,7 @@ import { Offer } from '../offers/offer.entity';
 import { Listing } from '../listings/listing.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
+import { ChatGateway } from '../messages/chat.gateway';
 
 @Injectable()
 export class MeetingsService implements OnModuleInit {
@@ -28,6 +33,9 @@ export class MeetingsService implements OnModuleInit {
     @InjectRepository(Listing) private listingRepo: Repository<Listing>,
     private dataSource: DataSource,
     private notificationsService: NotificationsService,
+    @Optional()
+    @Inject(forwardRef(() => ChatGateway))
+    private chatGateway?: ChatGateway,
   ) {}
 
   async onModuleInit() {
@@ -78,6 +86,23 @@ export class MeetingsService implements OnModuleInit {
       DO $$ BEGIN
         ALTER TABLE meetings ALTER COLUMN place DROP NOT NULL;
       EXCEPTION WHEN undefined_column THEN NULL; END $$;
+      -- Deduplicate any legacy concurrent active meetings per offer (keep newest)
+      UPDATE meetings m
+      SET status = 'cancelled',
+          cancel_reason = COALESCE(m.cancel_reason, 'Remplacé par un rendez-vous plus récent'),
+          qr_payload_initiator = NULL,
+          qr_payload_responder = NULL
+      WHERE m.status IN ('proposed', 'accepted')
+        AND m.id NOT IN (
+          SELECT DISTINCT ON (offer_id) id
+          FROM meetings
+          WHERE status IN ('proposed', 'accepted')
+          ORDER BY offer_id, created_at DESC
+        );
+      -- Enforce technically: max 1 active meeting (proposed or accepted) per offer/chat
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_meetings_one_active_per_offer
+        ON meetings (offer_id)
+        WHERE status IN ('proposed', 'accepted');
     `);
   }
 
@@ -180,6 +205,25 @@ export class MeetingsService implements OnModuleInit {
       );
     }
 
+    // Enforce business rule: strictly 1 active meeting (proposed or accepted) per offer/chat
+    const existingActive = await this.meetingRepo.findOne({
+      where: {
+        offerId,
+        status: In([MeetingStatus.PROPOSED, MeetingStatus.ACCEPTED]),
+      },
+      relations: { initiator: true, responder: true },
+    });
+    if (existingActive) {
+      if (existingActive.expiresAt && new Date() > existingActive.expiresAt) {
+        existingActive.status = MeetingStatus.EXPIRED;
+        await this.meetingRepo.save(existingActive);
+      } else {
+        throw new ConflictException(
+          'Un rendez-vous actif existe déjà pour cet échange. Annulez-le ou acceptez-le avant d\'en proposer un autre.',
+        );
+      }
+    }
+
     const expiresAt = new Date(scheduledAt.getTime() + 2 * 60 * 60 * 1000);
 
     const meeting = this.meetingRepo.create({
@@ -204,7 +248,15 @@ export class MeetingsService implements OnModuleInit {
       )
       .catch(() => {});
 
-    return (await this.getMeeting(saved.id)) || saved;
+    const hydrated = (await this.getMeeting(saved.id)) || saved;
+    this.chatGateway?.emitMeetingUpdated({
+      action: 'proposed',
+      offerId,
+      actorId: proposerId,
+      meeting: hydrated,
+      participantIds: [proposerId, responderId],
+    });
+    return hydrated;
   }
 
   /**
@@ -291,6 +343,14 @@ export class MeetingsService implements OnModuleInit {
       )
       .catch(() => {});
 
+    this.chatGateway?.emitMeetingUpdated({
+      action: 'accepted',
+      offerId: saved.offerId,
+      actorId: userId,
+      meeting: saved,
+      participantIds: [meeting.initiator?.id, meeting.responder?.id],
+    });
+
     return saved;
   }
 
@@ -355,6 +415,14 @@ export class MeetingsService implements OnModuleInit {
         )
         .catch(() => {});
     }
+
+    this.chatGateway?.emitMeetingUpdated({
+      action: 'cancelled',
+      offerId: saved.offerId,
+      actorId: userId,
+      meeting: saved,
+      participantIds: [meeting.initiator?.id, meeting.responder?.id],
+    });
 
     return saved;
   }
@@ -453,7 +521,15 @@ export class MeetingsService implements OnModuleInit {
       }
     }
 
-    return this.meetingRepo.save(meeting);
+    const saved = await this.meetingRepo.save(meeting);
+    this.chatGateway?.emitMeetingUpdated({
+      action: saved.status === MeetingStatus.VALIDATED ? 'completed' : 'scanned',
+      offerId: saved.offerId,
+      actorId: scannedByUserId,
+      meeting: saved,
+      participantIds: [meeting.initiator?.id, meeting.responder?.id],
+    });
+    return saved;
   }
 
   async getMeeting(meetingId: string): Promise<Meeting | null> {
@@ -505,6 +581,13 @@ export class MeetingsService implements OnModuleInit {
           )
           .catch(() => {});
       }
+
+      this.chatGateway?.emitMeetingUpdated({
+        action: 'expired',
+        offerId: m.offerId,
+        meeting: m,
+        participantIds: [m.initiator?.id, m.responder?.id],
+      });
     }
 
     this.logger.log(`Expired ${overdue.length} overdue meeting(s)`);

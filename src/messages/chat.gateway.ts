@@ -66,6 +66,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       }
       client.data.userId = payload.sub;
       this.connectedUsers.set(payload.sub, client.id);
+      client.join(`user-${payload.sub}`);
     } catch {
       client.emit('error', { message: 'Invalid JWT token' });
       client.disconnect(true);
@@ -130,20 +131,31 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
 
     try {
+      const offer = await this.messagesService.verifyParticipant(
+        data.offerId,
+        userId,
+      );
       const message = await this.messagesService.createMessage(
         data.offerId,
         userId,
         data.content,
       );
 
-      this.server.to(roomId).emit('message', {
+      const senderId = message.sender?.id || userId;
+      const senderName = message.sender?.displayName || 'Membre';
+      const recipientId =
+        offer?.initiator?.id === senderId
+          ? offer?.responder?.id
+          : offer?.initiator?.id;
+
+      this.emitNewMessage({
         id: message.id,
         offerId: data.offerId,
-        senderId: message.sender?.id || userId,
-        senderName: message.sender?.displayName || 'Membre',
+        senderId,
+        senderName,
         content: message.content,
         createdAt: message.createdAt,
-        timestamp: message.createdAt,
+        recipientId,
       });
 
       this.clearTypingIndicator(roomId, userId);
@@ -151,6 +163,65 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       client.emit('error', {
         message: error?.message || 'Failed to send message',
       });
+    }
+  }
+
+  /**
+   * Broadcast a newly created message to the offer room AND emit a personal
+   * 'new-message-alert' event to the recipient (never to the sender).
+   */
+  emitNewMessage(payload: {
+    id: string;
+    offerId: string;
+    senderId: string;
+    senderName: string;
+    content: string;
+    createdAt: Date | string;
+    recipientId?: string | null;
+  }) {
+    if (!this.server) return;
+    const wire = {
+      id: payload.id,
+      offerId: payload.offerId,
+      senderId: payload.senderId,
+      senderName: payload.senderName,
+      content: payload.content,
+      createdAt: payload.createdAt,
+      timestamp: payload.createdAt,
+    };
+    this.server.to(`offer-${payload.offerId}`).emit('message', wire);
+    if (payload.recipientId && payload.recipientId !== payload.senderId) {
+      this.server.to(`user-${payload.recipientId}`).emit('new-message-alert', wire);
+    }
+  }
+
+  /**
+   * Broadcast a real-time QR meeting state change (proposed / accepted / cancelled / scanned / completed / expired)
+   * to both the offer room and each participant's personal room.
+   */
+  emitMeetingUpdated(payload: {
+    action: 'proposed' | 'accepted' | 'cancelled' | 'scanned' | 'completed' | 'expired';
+    offerId: string;
+    actorId?: string;
+    meeting: any;
+    participantIds?: Array<string | undefined | null>;
+  }) {
+    if (!this.server) return;
+    const wire = {
+      action: payload.action,
+      offerId: payload.offerId,
+      actorId: payload.actorId || '',
+      meeting: payload.meeting,
+      timestamp: new Date().toISOString(),
+    };
+    if (payload.offerId) {
+      this.server.to(`offer-${payload.offerId}`).emit('meeting-updated', wire);
+    }
+    const uniqueUsers = new Set(
+      (payload.participantIds || []).filter((id): id is string => Boolean(id)),
+    );
+    for (const uid of uniqueUsers) {
+      this.server.to(`user-${uid}`).emit('meeting-updated', wire);
     }
   }
 
