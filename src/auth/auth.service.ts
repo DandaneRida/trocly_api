@@ -385,9 +385,22 @@ export class AuthService implements OnModuleInit {
           throw new UnauthorizedException('Jeton Google (idToken) invalide ou expiré.');
         }
         const info: any = await res.json();
-        const expectedClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
-        if (expectedClientId && info.aud && info.aud !== expectedClientId) {
+        const rawClientIds = (
+          process.env.GOOGLE_CLIENT_ID ||
+          '789135336452-e4o96rkgb81n734ef0fv08a1fsa078i2.apps.googleusercontent.com'
+        ).trim();
+        const allowedClientIds = rawClientIds
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean);
+        if (
+          allowedClientIds.length > 0 &&
+          (!info.aud || !allowedClientIds.includes(String(info.aud).trim()))
+        ) {
           throw new UnauthorizedException('Audience Google Client ID non autorisée.');
+        }
+        if (info.email_verified === false || info.email_verified === 'false') {
+          throw new UnauthorizedException('Adresse e-mail Google non vérifiée.');
         }
         verifiedEmail = (info.email || '').toString().trim().toLowerCase();
         verifiedName = (info.name || info.given_name || '').toString().trim();

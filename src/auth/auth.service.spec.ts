@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 
 describe('AuthService — Meta WhatsApp Cloud API OTP', () => {
@@ -155,5 +155,51 @@ describe('AuthService — Meta WhatsApp Cloud API OTP', () => {
     expect(fakeUser.passwordHash).not.toBe('old-hash');
     expect(fakeUser.passwordHash).toContain(':');
     expect(store.has('reset_otp_ahmed@trocly.ma')).toBe(false);
+  });
+
+  it('verifies Google idToken audience against GOOGLE_CLIENT_ID and rejects mismatches', async () => {
+    process.env.GOOGLE_CLIENT_ID =
+      '789135336452-e4o96rkgb81n734ef0fv08a1fsa078i2.apps.googleusercontent.com';
+
+    const existingGoogleUser: any = {
+      id: 'user-g-1',
+      email: 'lhsnlhsn11@gmail.com',
+      displayName: 'lhsn lhsn',
+      whatsappNumber: 'google:abc',
+      whatsappVerified: true,
+      isActive: true,
+      photo: 'https://lh3.googleusercontent.com/a/avatar',
+    };
+    mockUsers.findByEmail.mockResolvedValueOnce(existingGoogleUser);
+
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        aud: '789135336452-e4o96rkgb81n734ef0fv08a1fsa078i2.apps.googleusercontent.com',
+        email: 'lhsnlhsn11@gmail.com',
+        email_verified: 'true',
+        name: 'lhsn lhsn',
+        picture: 'https://lh3.googleusercontent.com/a/avatar',
+      }),
+    })) as any;
+
+    const okRes = await service.loginWithGoogle({ idToken: 'valid-google-jwt' });
+    expect(okRes.accessToken).toBe('signed-jwt-token');
+    expect(okRes.provider).toBe('google');
+
+    global.fetch = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        aud: '999999999999-wrongclient.apps.googleusercontent.com',
+        email: 'lhsnlhsn11@gmail.com',
+        email_verified: 'true',
+      }),
+    })) as any;
+
+    await expect(
+      service.loginWithGoogle({ idToken: 'wrong-aud-jwt' }),
+    ).rejects.toThrow(UnauthorizedException);
   });
 });
