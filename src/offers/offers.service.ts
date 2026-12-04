@@ -125,6 +125,25 @@ export class OffersService implements OnModuleInit {
       );
     }
 
+    if (this.dataSource) {
+      try {
+        const blockRows = await this.dataSource.query(
+          `SELECT 1 FROM user_blocks
+           WHERE (blocker_id = $1 AND blocked_id = $2)
+              OR (blocker_id = $2 AND blocked_id = $1)
+           LIMIT 1`,
+          [initiatorId, responderId],
+        );
+        if (blockRows && blockRows.length > 0) {
+          throw new ForbiddenException(
+            'Action impossible : un blocage est actif entre ces deux comptes.',
+          );
+        }
+      } catch (err) {
+        if (err instanceof ForbiddenException) throw err;
+      }
+    }
+
     const uniqueOfferingIds = [...new Set(data.offeringListingIds)].filter(
       (id) => id !== data.targetListingId,
     );

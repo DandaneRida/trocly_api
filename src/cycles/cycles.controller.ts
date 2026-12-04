@@ -82,4 +82,35 @@ export class CyclesController {
   async completeCycle(@Param('id') id: string, @Request() req: any) {
     return this.cyclesService.completeCycle(id, req.user.sub);
   }
+
+  /**
+   * Optimal 3-way equidistant public meeting spot with per-member distances
+   * GET /cycles/:id/meeting-point
+   */
+  @Get(':id/meeting-point')
+  async getMeetingPoint(@Param('id') id: string, @Request() req: any) {
+    return this.cyclesService.getOptimalMeetingPoint(id, req.user.sub);
+  }
+
+  /**
+   * Generate personal signed HMAC-SHA256 QR token for a 3-way accepted cycle
+   * GET /cycles/:id/qr
+   */
+  @Get(':id/qr')
+  async getCycleQr(@Param('id') id: string, @Request() req: any) {
+    return this.cyclesService.getMyCycleQr(id, req.user.sub);
+  }
+
+  /**
+   * Scan a partner's 3-way QR token; auto-completes cycle when all 3 legs are verified
+   * POST /cycles/:id/scan-qr
+   */
+  @Post(':id/scan-qr')
+  async scanCycleQr(
+    @Param('id') id: string,
+    @Body('payload') payload: string,
+    @Request() req: any,
+  ) {
+    return this.cyclesService.scanCycleQr(id, req.user.sub, payload);
+  }
 }

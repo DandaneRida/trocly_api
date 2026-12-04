@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Offer } from '../offers/offer.entity';
 import { User } from '../users/user.entity';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -27,6 +27,7 @@ export class MessagesService {
     private notificationsService: NotificationsService,
     private externalChatService: ExternalChatService,
     @Optional() private moderationService?: ContentModerationService,
+    @Optional() private dataSource?: DataSource,
   ) {}
 
   getExternalChatConfig() {
@@ -59,6 +60,28 @@ export class MessagesService {
     content: string,
   ): Promise<any> {
     const offer = await this.verifyParticipant(offerId, senderId);
+    const partnerId =
+      offer.initiator?.id === senderId
+        ? offer.responder?.id
+        : offer.initiator?.id;
+    if (this.dataSource && partnerId) {
+      try {
+        const blockRows = await this.dataSource.query(
+          `SELECT 1 FROM user_blocks
+           WHERE (blocker_id = $1 AND blocked_id = $2)
+              OR (blocker_id = $2 AND blocked_id = $1)
+           LIMIT 1`,
+          [senderId, partnerId],
+        );
+        if (blockRows && blockRows.length > 0) {
+          throw new ForbiddenException(
+            'Envoi refusé : un blocage est actif sur cette conversation.',
+          );
+        }
+      } catch (err) {
+        if (err instanceof ForbiddenException) throw err;
+      }
+    }
 
     if (!content || content.trim().length === 0) {
       throw new BadRequestException('Le message ne peut pas être vide');

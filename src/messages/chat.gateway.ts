@@ -230,7 +230,13 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
    * to all 3 participants' personal rooms.
    */
   emitCycleUpdated(payload: {
-    action: 'proposed' | 'accepted' | 'rejected' | 'message' | 'completed';
+    action:
+      | 'proposed'
+      | 'accepted'
+      | 'rejected'
+      | 'message'
+      | 'qr_scanned'
+      | 'completed';
     cycleId: string;
     actorId?: string;
     actorName?: string;

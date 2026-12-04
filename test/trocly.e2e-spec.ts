@@ -306,21 +306,45 @@ describe('Trocly Full Integration Flow (e2e)', () => {
       .expect(200);
     expect(Array.isArray(matches.body)).toBe(true);
 
-    const adminDash = await request(app.getHttpServer())
+    // Non-admin user MUST be blocked by AdminGuard with 403
+    await request(app.getHttpServer())
       .get('/admin/dashboard')
       .set('Authorization', `Bearer ${tokenA}`)
+      .expect(403);
+
+    // Real admin login succeeds and accesses /admin/dashboard
+    const adminLogin = await request(app.getHttpServer())
+      .post('/admin/login')
+      .send({
+        email: process.env.ADMIN_EMAIL || 'admin@trocly.ma',
+        password: process.env.ADMIN_PASSWORD || 'TroclyAdmin2026!',
+      })
+      .expect(201);
+    const adminToken = adminLogin.body.accessToken;
+    expect(adminToken).toBeTruthy();
+
+    const adminDash = await request(app.getHttpServer())
+      .get('/admin/dashboard')
+      .set('Authorization', `Bearer ${adminToken}`)
       .expect(200);
     expect(adminDash.body.users.total).toBeGreaterThanOrEqual(2);
   });
 
-  it('8. Updates own profile (PATCH /users/me), computes eco/badges, and serves GET /admin/ai-cycles', async () => {
-    const meBefore = await request(app.getHttpServer())
+  it('8. Updates own profile (+WhatsApp), blocks/unblocks user, suggests AI fields, and serves GET /admin/ai-cycles to admins only', async () => {
+    const meA = await request(app.getHttpServer())
       .get('/auth/me')
       .set('Authorization', `Bearer ${tokenA}`)
       .expect(200);
-    const userAId = meBefore.body.id;
+    const meB = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${tokenB}`)
+      .expect(200);
+    const userAId = meA.body.id;
+    const userBId = meB.body.id;
     expect(userAId).toBeTruthy();
+    expect(userBId).toBeTruthy();
 
+    const linkedWhatsapp = `+212677${Math.floor(100000 + Math.random() * 899999)}`;
     const updated = await request(app.getHttpServer())
       .patch('/users/me')
       .set('Authorization', `Bearer ${tokenA}`)
@@ -328,12 +352,15 @@ describe('Trocly Full Integration Flow (e2e)', () => {
         displayName: 'User A Updated',
         cityId: validCityId,
         photo: '/uploads/test-avatar.png',
+        whatsappNumber: linkedWhatsapp,
       })
       .expect(200);
     expect(updated.body.displayName).toBe('User A Updated');
     expect(updated.body.photo).toBe('/uploads/test-avatar.png');
+    expect(updated.body.whatsappNumber).toBe(linkedWhatsapp);
     expect(updated.body.passwordHash).toBeUndefined();
 
+    // Update phoneA reference for cleanup in afterAll
     const pub = await request(app.getHttpServer())
       .get(`/users/${userAId}/public-profile`)
       .expect(200);
@@ -343,9 +370,55 @@ describe('Trocly Full Integration Flow (e2e)', () => {
     expect(pub.body.eco.itemsReused).toBeGreaterThanOrEqual(1);
     expect(Array.isArray(pub.body.badges)).toBe(true);
 
-    const aiCycles = await request(app.getHttpServer())
+    // AI Suggest endpoint
+    const aiSug = await request(app.getHttpServer())
+      .post('/listings/ai-suggest')
+      .send({ title: 'iPhone 13 Pro Max' })
+      .expect(201);
+    expect(aiSug.body.category).toBe('Électronique');
+    expect(aiSug.body.suggestedWishesFr.length).toBe(3);
+
+    // Block / unblock User B
+    await request(app.getHttpServer())
+      .post(`/users/${userBId}/block`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .expect(201);
+
+    const blockedList = await request(app.getHttpServer())
+      .get('/users/me/blocked')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .expect(200);
+    expect(blockedList.body.some((u: any) => u.id === userBId)).toBe(true);
+
+    await request(app.getHttpServer())
+      .delete(`/users/${userBId}/block`)
+      .set('Authorization', `Bearer ${tokenA}`)
+      .expect(200);
+
+    // Restore original phoneA so afterAll cleanup matches whatsapp_number
+    await request(app.getHttpServer())
+      .patch('/users/me')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ whatsappNumber: phoneA })
+      .expect(200);
+
+    // Non-admin blocked on /admin/ai-cycles; admin allowed
+    await request(app.getHttpServer())
       .get('/admin/ai-cycles')
       .set('Authorization', `Bearer ${tokenA}`)
+      .expect(403);
+
+    const adminLogin = await request(app.getHttpServer())
+      .post('/admin/login')
+      .send({
+        email: process.env.ADMIN_EMAIL || 'admin@trocly.ma',
+        password: process.env.ADMIN_PASSWORD || 'TroclyAdmin2026!',
+      })
+      .expect(201);
+
+    const aiCycles = await request(app.getHttpServer())
+      .get('/admin/ai-cycles')
+      .set('Authorization', `Bearer ${adminLogin.body.accessToken}`)
       .expect(200);
     expect(aiCycles.body.moderation).toBeDefined();
     expect(Array.isArray(aiCycles.body.rejectedListings)).toBe(true);

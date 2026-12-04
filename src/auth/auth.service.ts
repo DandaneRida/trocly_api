@@ -436,14 +436,13 @@ export class AuthService implements OnModuleInit {
         );
       }
     }
-    // 3. Instant 1-Click Google Account Chooser fallback (works offline & when OAuth popup isn't configured)
+    // 3. Offline demo / test fallback ONLY when OTP_PROVIDER=mock or NODE_ENV=test
     else {
       const allowQuickGoogle =
-        this.FREE_OTP_MODE ||
         process.env.OTP_PROVIDER === 'mock' ||
-        process.env.NODE_ENV !== 'production';
+        process.env.NODE_ENV === 'test';
       if (!allowQuickGoogle) {
-        throw new BadRequestException('Jeton Google requis.');
+        throw new BadRequestException('Jeton Google OAuth (idToken) requis.');
       }
       verifiedEmail = (data.email || '').trim().toLowerCase();
       verifiedName = (data.displayName || '').trim();

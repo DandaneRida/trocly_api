@@ -441,6 +441,12 @@ export class CyclesService implements OnModuleInit {
             ? c.acceptedByC
             : false;
 
+    const qrScans =
+      c.suggestedMeetingPoint && typeof c.suggestedMeetingPoint === 'object'
+        ? (c.suggestedMeetingPoint as any).qrScans || {}
+        : {};
+    const qrScansCount = ['A', 'B', 'C'].filter((k) => Boolean(qrScans[k])).length;
+
     return {
       id: c.id,
       cycleKey: c.cycleKey,
@@ -454,6 +460,8 @@ export class CyclesService implements OnModuleInit {
         (c.acceptedByB ? 1 : 0) +
         (c.acceptedByC ? 1 : 0),
       myAccepted,
+      qrScans,
+      qrScansCount,
       suggestedMeetingPoint: hub,
       stepA: c.listingA ? this.formatListingNode(c.listingA) : null,
       stepB: c.listingB ? this.formatListingNode(c.listingB) : null,
@@ -805,6 +813,191 @@ export class CyclesService implements OnModuleInit {
       action: 'completed',
       cycleId: c.id,
       actorId: userId,
+      cycle: serialized,
+      participantIds: [c.userA?.id, c.userB?.id, c.userC?.id],
+    });
+
+    return serialized;
+  }
+
+  private signCycleQrPayload(cycleId: string, slot: 'A' | 'B' | 'C', ownerId: string): string {
+    const secret = process.env.QR_SECRET || 'trocly-qr-secret-dev';
+    const raw = `${cycleId}:${slot}:${ownerId}`;
+    const sig = crypto
+      .createHmac('sha256', secret)
+      .update(raw)
+      .digest('hex')
+      .slice(0, 20);
+    return `TROCLY3:${raw}:${sig}`;
+  }
+
+  async getOptimalMeetingPoint(cycleId: string, userId: string) {
+    const c = await this.cycleRepo.findOne({
+      where: { id: cycleId },
+      relations: {
+        userA: true,
+        userB: true,
+        userC: true,
+        listingA: { user: true, city: true },
+        listingB: { user: true, city: true },
+        listingC: { user: true, city: true },
+      },
+    });
+    if (!c) throw new NotFoundException('Cycle introuvable.');
+    if (
+      c.userA?.id !== userId &&
+      c.userB?.id !== userId &&
+      c.userC?.id !== userId
+    ) {
+      throw new ForbiddenException('Accès refusé.');
+    }
+
+    const cityA = c.listingA?.city?.name || 'Meknès';
+    const cityB = c.listingB?.city?.name || 'Meknès';
+    const cityC = c.listingC?.city?.name || 'Meknès';
+    const hub = this.computeBarycenterHub([cityA, cityB, cityC]);
+
+    const ptA = CITY_COORDS[cityA.toLowerCase()] || { lat: hub.lat, lng: hub.lng };
+    const ptB = CITY_COORDS[cityB.toLowerCase()] || { lat: hub.lat, lng: hub.lng };
+    const ptC = CITY_COORDS[cityC.toLowerCase()] || { lat: hub.lat, lng: hub.lng };
+
+    const distA = Math.round(haversineKm(ptA.lat, ptA.lng, hub.lat, hub.lng) * 10) / 10;
+    const distB = Math.round(haversineKm(ptB.lat, ptB.lng, hub.lat, hub.lng) * 10) / 10;
+    const distC = Math.round(haversineKm(ptC.lat, ptC.lng, hub.lat, hub.lng) * 10) / 10;
+
+    return {
+      cycleId: c.id,
+      hub,
+      participants: [
+        { slot: 'A', name: c.userA?.displayName || 'A', city: cityA, distanceKm: distA },
+        { slot: 'B', name: c.userB?.displayName || 'B', city: cityB, distanceKm: distB },
+        { slot: 'C', name: c.userC?.displayName || 'C', city: cityC, distanceKm: distC },
+      ],
+      averageDistanceKm: Math.round(((distA + distB + distC) / 3) * 10) / 10,
+    };
+  }
+
+  async getMyCycleQr(cycleId: string, userId: string) {
+    const c = await this.cycleRepo.findOne({
+      where: { id: cycleId },
+      relations: {
+        userA: true,
+        userB: true,
+        userC: true,
+        listingA: { user: true, city: true },
+        listingB: { user: true, city: true },
+        listingC: { user: true, city: true },
+      },
+    });
+    if (!c) throw new NotFoundException('Cycle introuvable.');
+
+    let slot: 'A' | 'B' | 'C' | null = null;
+    if (c.userA?.id === userId) slot = 'A';
+    else if (c.userB?.id === userId) slot = 'B';
+    else if (c.userC?.id === userId) slot = 'C';
+    if (!slot) throw new ForbiddenException('Vous ne participez pas à ce cycle.');
+
+    if (c.status !== 'accepted' && c.status !== 'completed') {
+      throw new BadRequestException(
+        'Les 3 membres doivent accepter le cycle avant de générer les QR codes.',
+      );
+    }
+
+    const qrScans = (c.suggestedMeetingPoint as any)?.qrScans || {};
+    const scansCount = ['A', 'B', 'C'].filter((k) => Boolean(qrScans[k])).length;
+
+    return {
+      cycleId: c.id,
+      slot,
+      status: c.status,
+      qrPayload: this.signCycleQrPayload(c.id, slot, userId),
+      qrScans,
+      scansCount,
+      suggestedMeetingPoint:
+        c.suggestedMeetingPoint ||
+        this.computeBarycenterHub([
+          c.listingA?.city?.name || 'Meknès',
+          c.listingB?.city?.name || 'Meknès',
+          c.listingC?.city?.name || 'Meknès',
+        ]),
+    };
+  }
+
+  async scanCycleQr(cycleId: string, scannerId: string, payloadRaw: string) {
+    const payload = (payloadRaw || '').trim();
+    const parts = payload.split(':');
+    if (parts.length !== 5 || parts[0] !== 'TROCLY3') {
+      throw new BadRequestException('Format de QR code cycle à 3 invalide.');
+    }
+    const [, qrCycleId, slotRaw, ownerId] = parts;
+    if (qrCycleId !== cycleId || !['A', 'B', 'C'].includes(slotRaw)) {
+      throw new BadRequestException('Ce QR code ne correspond pas à ce cycle.');
+    }
+    const slot = slotRaw as 'A' | 'B' | 'C';
+    const expected = this.signCycleQrPayload(cycleId, slot, ownerId);
+    if (expected !== payload) {
+      throw new BadRequestException('Signature QR invalide ou falsifiée.');
+    }
+    if (ownerId === scannerId) {
+      throw new BadRequestException(
+        'Vous ne pouvez pas scanner votre propre QR code.',
+      );
+    }
+
+    const c = await this.cycleRepo.findOne({
+      where: { id: cycleId },
+      relations: {
+        userA: true,
+        userB: true,
+        userC: true,
+        listingA: { user: true, city: true },
+        listingB: { user: true, city: true },
+        listingC: { user: true, city: true },
+      },
+    });
+    if (!c) throw new NotFoundException('Cycle introuvable.');
+    if (
+      c.userA?.id !== scannerId &&
+      c.userB?.id !== scannerId &&
+      c.userC?.id !== scannerId
+    ) {
+      throw new ForbiddenException('Vous ne participez pas à ce cycle.');
+    }
+    if (c.status !== 'accepted' && c.status !== 'completed') {
+      throw new BadRequestException('Ce cycle n\'est pas en état accepté.');
+    }
+
+    const baseHub =
+      c.suggestedMeetingPoint ||
+      this.computeBarycenterHub([
+        c.listingA?.city?.name || 'Meknès',
+        c.listingB?.city?.name || 'Meknès',
+        c.listingC?.city?.name || 'Meknès',
+      ]);
+    const qrScans = { ...(baseHub as any).qrScans };
+    qrScans[slot] = {
+      scannedBy: scannerId,
+      scannedAt: new Date().toISOString(),
+    };
+    c.suggestedMeetingPoint = { ...baseHub, qrScans };
+
+    const allThreeScanned = Boolean(qrScans.A && qrScans.B && qrScans.C);
+    if (allThreeScanned && c.status !== 'completed') {
+      c.status = 'completed';
+      for (const lid of [c.listingA?.id, c.listingB?.id, c.listingC?.id]) {
+        if (lid) {
+          await this.listingRepo.update(lid, { status: ListingStatus.EXCHANGED });
+        }
+      }
+    }
+
+    await this.cycleRepo.save(c);
+    const serialized = this.serializeCycle(c, scannerId);
+
+    this.chatGateway?.emitCycleUpdated({
+      action: allThreeScanned ? 'completed' : 'qr_scanned',
+      cycleId: c.id,
+      actorId: scannerId,
       cycle: serialized,
       participantIds: [c.userA?.id, c.userB?.id, c.userC?.id],
     });

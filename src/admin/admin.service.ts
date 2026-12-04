@@ -21,7 +21,6 @@ import { CycleOffer } from '../cycles/cycle-offer.entity';
 import { CyclesService } from '../cycles/cycles.service';
 import { hashPassword, verifyPassword } from '../auth/auth.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { NotificationType } from '../notifications/notification.entity';
 import { ListingsService } from '../listings/listings.service';
 import { TranslationService } from '../common/translation.service';
 import { ContentModerationService } from '../common/content-moderation.service';

@@ -1,6 +1,13 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { User } from './user.entity';
 import { Listing, ListingStatus } from '../listings/listing.entity';
 import { Review } from '../reviews/review.entity';
@@ -19,17 +26,58 @@ const ECO_FACTORS: Record<string, { co2: number; waste: number }> = {
 };
 
 @Injectable()
-export class ProfileService {
+export class ProfileService implements OnModuleInit {
   constructor(
     @InjectRepository(User) private userRepo: Repository<User>,
     @InjectRepository(Listing) private listingRepo: Repository<Listing>,
     @InjectRepository(Review) private reviewRepo: Repository<Review>,
     @InjectRepository(City) private cityRepo: Repository<City>,
+    @Optional() private dataSource?: DataSource,
   ) {}
+
+  async onModuleInit() {
+    if (!this.dataSource) return;
+    try {
+      await this.dataSource.query(`
+        CREATE TABLE IF NOT EXISTS user_blocks (
+          blocker_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          blocked_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          PRIMARY KEY (blocker_id, blocked_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_user_blocks_blocked
+          ON user_blocks (blocked_id);
+      `);
+    } catch {
+      // Ignore if DB not ready during unit tests
+    }
+  }
+
+  private normalizeMoroccanWhatsapp(raw: string): string {
+    const digits = raw.replace(/[^\d+]/g, '');
+    let clean = digits.startsWith('+') ? digits.slice(1) : digits;
+    if (clean.startsWith('00212')) clean = `212${clean.slice(5)}`;
+    else if (clean.startsWith('0') && clean.length === 10) {
+      clean = `212${clean.slice(1)}`;
+    } else if (/^[5-7]\d{8}$/.test(clean)) {
+      clean = `212${clean}`;
+    }
+    if (!/^212[5-7]\d{8}$/.test(clean)) {
+      throw new BadRequestException(
+        'Numéro WhatsApp marocain invalide (ex: +212 6XX XX XX XX).',
+      );
+    }
+    return `+${clean}`;
+  }
 
   async updateMe(
     userId: string,
-    body: { displayName?: string; cityId?: number; photo?: string },
+    body: {
+      displayName?: string;
+      cityId?: number;
+      photo?: string;
+      whatsappNumber?: string;
+    },
   ) {
     const user = await this.userRepo.findOne({
       where: { id: userId },
@@ -52,9 +100,62 @@ export class ProfileService {
     if (body.photo !== undefined) {
       user.photo = body.photo.trim();
     }
+    if (body.whatsappNumber !== undefined && body.whatsappNumber.trim() !== '') {
+      const normalized = this.normalizeMoroccanWhatsapp(body.whatsappNumber);
+      const existingOwner = await this.userRepo.findOne({
+        where: { whatsappNumber: normalized },
+      });
+      if (existingOwner && existingOwner.id !== user.id) {
+        throw new ConflictException(
+          'Ce numéro WhatsApp est déjà associé à un autre compte.',
+        );
+      }
+      user.whatsappNumber = normalized;
+      user.whatsappVerified = true;
+    }
 
     const saved = await this.userRepo.save(user);
     return sanitizeUser(saved);
+  }
+
+  async getBlockedUsers(blockerId: string) {
+    if (!this.dataSource) return [];
+    const rows = await this.dataSource.query(
+      `SELECT u.id, u.display_name AS "displayName", u.photo, b.created_at AS "blockedAt"
+       FROM user_blocks b
+       JOIN users u ON u.id = b.blocked_id
+       WHERE b.blocker_id = $1
+       ORDER BY b.created_at DESC`,
+      [blockerId],
+    );
+    return rows || [];
+  }
+
+  async blockUser(blockerId: string, blockedId: string) {
+    if (!blockedId || blockerId === blockedId) {
+      throw new BadRequestException('Vous ne pouvez pas vous bloquer vous-même.');
+    }
+    const target = await this.userRepo.findOne({ where: { id: blockedId } });
+    if (!target) throw new NotFoundException('Utilisateur introuvable.');
+    if (this.dataSource) {
+      await this.dataSource.query(
+        `INSERT INTO user_blocks (blocker_id, blocked_id)
+         VALUES ($1, $2)
+         ON CONFLICT (blocker_id, blocked_id) DO NOTHING`,
+        [blockerId, blockedId],
+      );
+    }
+    return { blocked: true, blockedUserId: blockedId };
+  }
+
+  async unblockUser(blockerId: string, blockedId: string) {
+    if (this.dataSource) {
+      await this.dataSource.query(
+        `DELETE FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2`,
+        [blockerId, blockedId],
+      );
+    }
+    return { blocked: false, blockedUserId: blockedId };
   }
 
   async getPublicProfile(userId: string) {

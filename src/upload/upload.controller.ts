@@ -102,7 +102,7 @@ export class UploadController {
   async deleteImage(
     @Param('filepath') filepath: string,
   ) {
-    const result = await this.uploadService.deleteImage(
+    await this.uploadService.deleteImage(
       decodeURIComponent(filepath),
     );
 

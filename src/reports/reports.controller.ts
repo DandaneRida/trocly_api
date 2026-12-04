@@ -13,6 +13,7 @@ import {
 import { ReportsService } from './reports.service';
 import { ReportType, ReportStatus } from './report.entity';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { AdminGuard } from '../auth/admin.guard';
 
 @Controller('reports')
 @UseGuards(JwtAuthGuard)
@@ -41,6 +42,7 @@ export class ReportsController {
    * E3 - Get all reports (moderation)
    * GET /reports?status=pending&limit=50
    */
+  @UseGuards(AdminGuard)
   @Get()
   async getAllReports(
     @Query('status') status?: ReportStatus,
@@ -52,11 +54,13 @@ export class ReportsController {
     );
   }
 
+  @UseGuards(AdminGuard)
   @Get('user/:userId')
   async getUserReports(@Param('userId') userId: string) {
     return this.reportsService.getUserReports(userId);
   }
 
+  @UseGuards(AdminGuard)
   @Get('listing/:listingId')
   async getListingReports(@Param('listingId') listingId: string) {
     return this.reportsService.getListingReports(listingId);
@@ -65,6 +69,7 @@ export class ReportsController {
   /**
    * E3 - Update report status (admin moderation)
    */
+  @UseGuards(AdminGuard)
   @Patch(':id/status')
   async updateReportStatus(
     @Param('id') reportId: string,
@@ -80,6 +85,7 @@ export class ReportsController {
   /**
    * E3 - Suspend user (admin moderation)
    */
+  @UseGuards(AdminGuard)
   @Post('admin/suspend/:userId')
   async suspendUser(
     @Param('userId') userId: string,
@@ -94,6 +100,7 @@ export class ReportsController {
   /**
    * E3 - Reactivate user (admin)
    */
+  @UseGuards(AdminGuard)
   @Post('admin/reactivate/:userId')
   async reactivateUser(@Param('userId') userId: string) {
     return this.reportsService.reactivateUser(userId);
@@ -102,6 +109,7 @@ export class ReportsController {
   /**
    * E4 - Get report statistics
    */
+  @UseGuards(AdminGuard)
   @Get('admin/stats')
   async getReportStats() {
     return this.reportsService.getReportStats();

@@ -200,6 +200,32 @@ export class ListingsService implements OnModuleInit {
       process.env.AUTO_APPROVE_LISTINGS === 'true' ||
       (isJest && process.env.ENFORCE_MODERATION !== 'true');
 
+    const mergedAttributes: Record<string, any> = {
+      ...data.attributes,
+    };
+    if ((data as any).neighborhood && !mergedAttributes.neighborhood) {
+      mergedAttributes.neighborhood = String((data as any).neighborhood).trim();
+    }
+    if (typeof (data as any).lat === 'number' && !mergedAttributes.lat) {
+      mergedAttributes.lat = (data as any).lat;
+    }
+    if (typeof (data as any).lng === 'number' && !mergedAttributes.lng) {
+      mergedAttributes.lng = (data as any).lng;
+    }
+    if (
+      (mergedAttributes.lat === undefined || mergedAttributes.lng === undefined) &&
+      city?.name
+    ) {
+      const coords = this.computeNeighborhoodCoords(
+        city.name,
+        `${mergedAttributes.neighborhood || ''}:${data.title.trim()}`,
+      );
+      if (coords) {
+        mergedAttributes.lat = coords.lat;
+        mergedAttributes.lng = coords.lng;
+      }
+    }
+
     const listing = this.listingRepo.create({
       title: data.title.trim(),
       titleAr: ar.titleAr || null,
@@ -212,7 +238,7 @@ export class ListingsService implements OnModuleInit {
       user: { id: userId },
       city: { id: data.cityId },
       photos: data.photos || [],
-      attributes: data.attributes || {},
+      attributes: mergedAttributes,
       status: autoApprove ? ListingStatus.ACTIVE : ListingStatus.PENDING_REVIEW,
     });
 
@@ -231,6 +257,151 @@ export class ListingsService implements OnModuleInit {
     }
 
     return saved;
+  }
+
+  private computeNeighborhoodCoords(
+    cityName: string,
+    seedText: string,
+  ): { lat: number; lng: number } | null {
+    const centers: Record<string, { lat: number; lng: number }> = {
+      'meknès': { lat: 33.8935, lng: -5.5473 },
+      'meknes': { lat: 33.8935, lng: -5.5473 },
+      'fès': { lat: 34.0331, lng: -5.0003 },
+      'fes': { lat: 34.0331, lng: -5.0003 },
+      'rabat': { lat: 34.0209, lng: -6.8416 },
+      'casablanca': { lat: 33.5731, lng: -7.5898 },
+      'marrakech': { lat: 31.6295, lng: -7.9811 },
+      'tanger': { lat: 35.7595, lng: -5.834 },
+      'agadir': { lat: 30.4278, lng: -9.5981 },
+      'oujda': { lat: 34.6814, lng: -1.9086 },
+      'kénitra': { lat: 34.261, lng: -6.5802 },
+      'kenitra': { lat: 34.261, lng: -6.5802 },
+      'tétouan': { lat: 35.5785, lng: -5.3684 },
+      'tetouan': { lat: 35.5785, lng: -5.3684 },
+    };
+    const base = centers[(cityName || '').trim().toLowerCase()];
+    if (!base) return null;
+    let h1 = 2166136261;
+    let h2 = 16777619;
+    for (let i = 0; i < seedText.length; i++) {
+      const ch = seedText.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 16777619);
+      h2 = Math.imul(h2 ^ (ch + i), 2166136261);
+    }
+    const dLat = (((h1 >>> 0) % 2000) / 1000 - 1) * 0.022;
+    const dLng = (((h2 >>> 0) % 2000) / 1000 - 1) * 0.025;
+    return {
+      lat: Math.round((base.lat + dLat) * 100000) / 100000,
+      lng: Math.round((base.lng + dLng) * 100000) / 100000,
+    };
+  }
+
+  /**
+   * AI Assistant for CreateListingScreen: generates category, condition, FR/AR description & 3 barter wishes
+   */
+  async suggestFromTitle(rawTitle: string, preferredCategory?: string) {
+    const title = (rawTitle || '').trim();
+    const lower = title.toLowerCase();
+
+    const rules: Array<{
+      keywords: RegExp;
+      category: string;
+      wishesFr: string[];
+      wishesAr: string[];
+      detailFr: string;
+      detailAr: string;
+    }> = [
+      {
+        keywords: /iphone|samsung|macbook|pc|laptop|ordinateur|ps4|ps5|xbox|nintendo|switch|tablette|ipad|airpods|casque|camera|canon|nikon|écran|ecran|montre|apple|xiaomi| هاتف|حاسوب|بلايستيشن|كاميرا/i,
+        category: 'Électronique',
+        wishesFr: ['Tablette ou iPad', ' Vélo VTT', 'Appareil photo numérique'],
+        wishesAr: ['لوحة إلكترونية', 'دراجة جبلية', 'كاميرا رقمية'],
+        detailFr: 'Fonctionne parfaitement, testable sur place lors du rendez-vous Trocly.',
+        detailAr: 'يعمل بشكل ممتاز ويمكن تجربته مباشرة عند اللقاء عبر Trocly.',
+      },
+      {
+        keywords: /vélo|velo|vtt|decathlon|raquette|ballon|tapis|fitness|haltère|haltere|trottinette|skate|surf|sport|دراجة|رياضة/i,
+        category: 'Sport',
+        wishesFr: ['Montre connectée', 'Casque audio Bluetooth', 'Sac à dos randonnée'],
+        wishesAr: ['ساعة ذكية', 'سماعات بلوتوث', 'حقيبة ظهر للرحلات'],
+        detailFr: 'Entretien régulier, prêt à l\'emploi pour vos séances sportives.',
+        detailAr: 'مُصان بانتظام وجاهز للاستعمال الرياضي الفوري.',
+      },
+      {
+        keywords: /veste|manteau|chaussure|sneakers|nike|adidas|zara|sac|robe|jean|chemise|cuir|ملابس|حذاء|سترة/i,
+        category: 'Vêtements',
+        wishesFr: ['Baskets taille 42', 'Parfum ou montre', 'Sac en cuir'],
+        wishesAr: ['حذاء رياضي', 'ساعة يد أنيقة', 'حقيبة جلدية'],
+        detailFr: 'Article propre, très bien conservé et sans défaut.',
+        detailAr: 'قطعة نظيفة جداً ومحفوظة بعناية بدون أي عيوب.',
+      },
+      {
+        keywords: /livre|roman|manga|bd|dictionnaire|cours|manuel|كتاب|رواية/i,
+        category: 'Livres',
+        wishesFr: ['Autres romans ou mangas', 'Jeux de société', 'Lampe de bureau'],
+        wishesAr: ['روايات أو كتب أخرى', 'ألعاب لوحية', 'مصباح مكتب'],
+        detailFr: 'Pages impeccables, idéal pour passionnés de lecture ou étudiants.',
+        detailAr: 'صفحات نظيفة وبحالة ممتازة لمحبي القراءة والطلبة.',
+      },
+      {
+        keywords: /perceuse|visseuse|bosch|makita|outil|caisse|échelle|echelle|bricolage|jardin|مثقاب|أدوات/i,
+        category: 'Bricolage',
+        wishesFr: ['Coffret d\'outillage', 'Équipement auto/vélo', 'Petit électroménager'],
+        wishesAr: ['صندوق أدوات', 'معدات دراجة أو سيارة', 'جهاز منزلي صغير'],
+        detailFr: 'Outil robuste et fiable, test possible lors de l\'échange.',
+        detailAr: 'أداة قوية وموثوقة مع إمكانية التجربة عند التبادل.',
+      },
+      {
+        keywords: /moto|scooter|voiture|casque moto|pneu|auto|سيارة|دراجة نارية/i,
+        category: 'Véhicules',
+        wishesFr: ['Trottinette électrique', 'PC portable', 'VTT adulte'],
+        wishesAr: ['سكوتر كهربائي', 'حاسوب محمول', 'دراجة هوائية'],
+        detailFr: 'En bon état mécanique, remise en main propre dans un lieu sûr.',
+        detailAr: 'بحالة ميكانيكية جيدة والتسليم في نقطة التقاء آمنة.',
+      },
+      {
+        keywords: /canapé|canape|table|chaise|tapis|cafetière|espresso|micro-onde|lampe|meuble|déco|deco|أريكة|طاولة|قهوة/i,
+        category: 'Maison',
+        wishesFr: ['Machine à café', 'Plantes ou déco maison', ' Petit électroménager'],
+        wishesAr: ['آلة قهوة', 'ديكور منزلي', 'جهاز كهربائي منزلي'],
+        detailFr: 'Très propre et soigné, parfait pour équiper votre intérieur.',
+        detailAr: 'نظيف جداً ومثالي لتجهيز المنزل.',
+      },
+    ];
+
+    const matched = rules.find((r) => r.keywords.test(lower));
+    const category =
+      preferredCategory && preferredCategory.trim() && preferredCategory !== 'Tous'
+        ? preferredCategory.trim()
+        : matched?.category || 'Maison';
+
+    const wishesFr = (matched?.wishesFr || [
+      'Électronique ou accessoire tech',
+      'Équipement sport / loisirs',
+      'Objet maison utile',
+    ]).map((w) => w.trim());
+
+    const wishesAr = (matched?.wishesAr || [
+      'جهاز أو إكسسوار تقني',
+      'معدات رياضية أو ترفيهية',
+      'غرض منزلي مفيد',
+    ]).map((w) => w.trim());
+
+    const descriptionFr = `${title} en très bon état général. ${
+      matched?.detailFr || 'Disponible pour un échange équitable en main propre (soulte possible selon l\'objet proposé).'
+    }`;
+    const descriptionAr = `${title} بحالة جيدة جداً. ${
+      matched?.detailAr || 'متاح للمقايضة العادلة يداً بيد في مكان آمن.'
+    }`;
+
+    return {
+      category,
+      condition: 'tres_bon',
+      descriptionFr,
+      descriptionAr,
+      suggestedWishesFr: wishesFr,
+      suggestedWishesAr: wishesAr,
+    };
   }
 
   /**

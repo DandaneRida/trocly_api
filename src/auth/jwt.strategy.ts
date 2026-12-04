@@ -20,6 +20,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (payload.pendingProfile) {
       throw new UnauthorizedException('Veuillez compléter votre profil avant de publier.');
     }
-    return { sub: payload.sub };
+    return {
+      sub: payload.sub,
+      role: payload.role || 'user',
+      email: payload.email,
+    };
   }
 }

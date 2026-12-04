@@ -28,6 +28,18 @@ export class ListingsController {
    * POST /listings/moderate-preview
    */
   /**
+   * AI Text Assistant — POST /listings/ai-suggest { title, category? }
+   * Suggests category, condition, bilingual description (FR/AR) & 3 barter wish ideas (zero prices).
+   */
+  @Post('ai-suggest')
+  async aiSuggest(@Body() body: { title?: string; category?: string }) {
+    if (!body?.title || body.title.trim().length < 2) {
+      throw new BadRequestException('Saisissez d\'abord un titre (au moins 2 caractères).');
+    }
+    return this.listingsService.suggestFromTitle(body.title, body.category);
+  }
+
+  /**
    * AI Photo Autofill — POST /listings/ai-autofill { imageBase64, mimeType }
    */
   @Post('ai-autofill')
@@ -193,6 +205,9 @@ export class ListingsController {
       estimatedValue: number;
       cityId: number;
       photos?: string[];
+      neighborhood?: string;
+      lat?: number;
+      lng?: number;
       attributes?: Record<string, any>;
     },
   ) {
