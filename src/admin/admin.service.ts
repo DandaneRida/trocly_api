@@ -120,8 +120,50 @@ export class AdminService implements OnModuleInit {
           ADD COLUMN IF NOT EXISTS reported_user_id uuid,
           ADD COLUMN IF NOT EXISTS description text,
           ADD COLUMN IF NOT EXISTS admin_notes text;
+        CREATE TABLE IF NOT EXISTS admin_audit_logs (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          actor varchar(120) NOT NULL,
+          action varchar(80) NOT NULL,
+          target_type varchar(50),
+          target_id varchar(120),
+          details text,
+          created_at timestamptz NOT NULL DEFAULT now()
+        );
       `)
       .catch(() => {});
+  }
+
+  async recordAudit(
+    actor: string | undefined,
+    action: string,
+    targetType: string,
+    targetId: string,
+    details?: string,
+  ): Promise<void> {
+    try {
+      await this.dataSource.query(
+        `INSERT INTO admin_audit_logs (actor, action, target_type, target_id, details)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [actor || 'admin@trocly.ma', action, targetType, targetId, details || ''],
+      );
+    } catch {
+      // Non-blocking audit persistence
+    }
+  }
+
+  async getAuditLogs(limit = 100): Promise<any[]> {
+    try {
+      const rows = await this.dataSource.query(
+        `SELECT id, actor, action, target_type AS "targetType", target_id AS "targetId", details, created_at AS "createdAt"
+         FROM admin_audit_logs
+         ORDER BY created_at DESC
+         LIMIT $1`,
+        [limit],
+      );
+      return rows || [];
+    } catch {
+      return [];
+    }
   }
 
   async getDashboardStats() {
@@ -466,7 +508,7 @@ export class AdminService implements OnModuleInit {
     };
   }
 
-  async deleteUser(userId: string): Promise<{ message: string }> {
+  async deleteUser(userId: string, actor?: string): Promise<{ message: string }> {
     const user = await this.userRepo.findOne({ where: { id: userId } });
     if (!user) throw new NotFoundException('Utilisateur introuvable');
 
@@ -525,6 +567,13 @@ export class AdminService implements OnModuleInit {
       await manager.query(`DELETE FROM users WHERE id = $1`, [userId]);
     });
 
+    await this.recordAudit(
+      actor,
+      'USER_DELETED',
+      'user',
+      userId,
+      `Suppression de « ${user.displayName} » (${user.email || user.whatsappNumber})`,
+    );
     return { message: `Utilisateur « ${user.displayName} » supprimé définitivement.` };
   }
 
@@ -594,7 +643,7 @@ export class AdminService implements OnModuleInit {
     return this.getAllListings({ status: ListingStatus.PENDING_REVIEW }, limit);
   }
 
-  async approveListing(listingId: string): Promise<Listing> {
+  async approveListing(listingId: string, actor?: string): Promise<Listing> {
     const listing = await this.listingRepo.findOne({
       where: { id: listingId },
       relations: { user: true, city: true },
@@ -631,12 +680,27 @@ export class AdminService implements OnModuleInit {
           { listingId: listing.id, route: '/my-listings' },
         )
         .catch(() => {});
+      this.listingsService
+        .notifyMatchingWishlists(saved, listing.user.id)
+        .catch(() => {});
     }
+
+    await this.recordAudit(
+      actor,
+      'LISTING_APPROVED',
+      'listing',
+      listing.id,
+      `Publication approuvée : « ${listing.title} »`,
+    );
 
     return saved;
   }
 
-  async rejectListing(listingId: string, reason?: string): Promise<Listing> {
+  async rejectListing(
+    listingId: string,
+    reason?: string,
+    actor?: string,
+  ): Promise<Listing> {
     const listing = await this.listingRepo.findOne({
       where: { id: listingId },
       relations: { user: true },
@@ -661,23 +725,43 @@ export class AdminService implements OnModuleInit {
         .catch(() => {});
     }
 
+    await this.recordAudit(
+      actor,
+      'LISTING_REJECTED',
+      'listing',
+      listing.id,
+      `Refus : « ${listing.title} » (${listing.rejectionReason})`,
+    );
+
     return saved;
   }
 
   async updateListingStatus(
     listingId: string,
     status: ListingStatus,
+    actor?: string,
   ): Promise<Listing> {
     if (status === ListingStatus.ACTIVE) {
-      return this.approveListing(listingId);
+      return this.approveListing(listingId, actor);
     }
     const listing = await this.listingRepo.findOne({ where: { id: listingId } });
     if (!listing) throw new NotFoundException('Annonce introuvable');
     listing.status = status;
-    return this.listingRepo.save(listing);
+    const saved = await this.listingRepo.save(listing);
+    await this.recordAudit(
+      actor,
+      'LISTING_STATUS_CHANGED',
+      'listing',
+      listingId,
+      `Statut -> ${status}`,
+    );
+    return saved;
   }
 
-  async deleteListing(listingId: string): Promise<{ message: string }> {
+  async deleteListing(
+    listingId: string,
+    actor?: string,
+  ): Promise<{ message: string }> {
     const listing = await this.listingRepo.findOne({
       where: { id: listingId },
       relations: { user: true },
@@ -702,6 +786,14 @@ export class AdminService implements OnModuleInit {
         .catch(() => {});
       await manager.query(`DELETE FROM listings WHERE id = $1`, [listingId]);
     });
+
+    await this.recordAudit(
+      actor,
+      'LISTING_DELETED',
+      'listing',
+      listingId,
+      `Suppression définitive : « ${listing.title} »`,
+    );
 
     return { message: `Annonce « ${listing.title} » supprimée définitivement.` };
   }
@@ -835,6 +927,7 @@ export class AdminService implements OnModuleInit {
     status: ReportStatus,
     archiveListing = false,
     adminNotes?: string,
+    actor?: string,
   ): Promise<Report | null> {
     const report = await this.reportRepo.findOne({
       where: { id: reportId },
@@ -852,6 +945,13 @@ export class AdminService implements OnModuleInit {
         status: ListingStatus.ARCHIVED,
       });
     }
+    await this.recordAudit(
+      actor,
+      'REPORT_RESOLVED',
+      'report',
+      reportId,
+      `Statut=${status}${archiveListing ? ' (annonce archivée)' : ''}`,
+    );
     return report;
   }
 }

@@ -416,6 +416,19 @@ describe('Trocly Full Integration Flow (e2e)', () => {
       })
       .expect(201);
 
+    // Public swap certificate verification (no JWT required)
+    const refHex = meetingId.replace(/-/g, '').slice(0, 8).toUpperCase();
+    const certVerify = await request(app.getHttpServer())
+      .get(`/meetings/verify/TRC-${refHex}`)
+      .expect(200);
+    expect(certVerify.body.verified).toBe(true);
+
+    // Similar listings endpoint
+    const simRes = await request(app.getHttpServer())
+      .get(`/listings/${listingAId}/similar`)
+      .expect(200);
+    expect(Array.isArray(simRes.body)).toBe(true);
+
     const aiCycles = await request(app.getHttpServer())
       .get('/admin/ai-cycles')
       .set('Authorization', `Bearer ${adminLogin.body.accessToken}`)
@@ -424,5 +437,11 @@ describe('Trocly Full Integration Flow (e2e)', () => {
     expect(Array.isArray(aiCycles.body.rejectedListings)).toBe(true);
     expect(Array.isArray(aiCycles.body.activeCycles)).toBe(true);
     expect(Array.isArray(aiCycles.body.detectedCycles)).toBe(true);
+
+    const auditLogs = await request(app.getHttpServer())
+      .get('/admin/audit-logs')
+      .set('Authorization', `Bearer ${adminLogin.body.accessToken}`)
+      .expect(200);
+    expect(Array.isArray(auditLogs.body)).toBe(true);
   });
 });

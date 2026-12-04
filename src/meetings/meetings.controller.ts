@@ -15,7 +15,6 @@ import { OptimalMeetingService } from './optimal-meeting.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('meetings')
-@UseGuards(JwtAuthGuard)
 export class MeetingsController {
   constructor(
     private meetingsService: MeetingsService,
@@ -23,9 +22,19 @@ export class MeetingsController {
   ) {}
 
   /**
+   * Public Swap Certificate Verification (zero private PII exposed)
+   * GET /meetings/verify/:ref
+   */
+  @Get('verify/:ref')
+  async verifyCertificate(@Param('ref') ref: string) {
+    return this.meetingsService.verifyCertificateByRef(ref);
+  }
+
+  /**
    * Feature 2 - Suggest optimal, equidistant & verified safe meeting locations between two users
    * GET /meetings/optimal-point?offerId=...&latA=...&lngA=...
    */
+  @UseGuards(JwtAuthGuard)
   @Get('optimal-point')
   async suggestOptimalPoint(
     @Request() req: any,
@@ -47,6 +56,7 @@ export class MeetingsController {
     });
   }
 
+  @UseGuards(JwtAuthGuard)
   @Post()
   async createMeeting(
     @Body()
@@ -72,21 +82,28 @@ export class MeetingsController {
     );
   }
 
+  @UseGuards(JwtAuthGuard)
   @Get('my-meetings')
   async getMyMeetings(@Request() req: any) {
     return this.meetingsService.getMyMeetings(req.user.sub);
   }
 
+  @UseGuards(JwtAuthGuard)
   @Get('offer/:offerId')
-  async getOfferMeetings(@Param('offerId') offerId: string, @Request() req: any) {
+  async getOfferMeetings(
+    @Param('offerId') offerId: string,
+    @Request() req: any,
+  ) {
     return this.meetingsService.getMeetingsByOffer(offerId, req.user.sub);
   }
 
+  @UseGuards(JwtAuthGuard)
   @Post(':id/accept')
   async acceptMeeting(@Param('id') meetingId: string, @Request() req: any) {
     return this.meetingsService.acceptMeeting(meetingId, req.user.sub);
   }
 
+  @UseGuards(JwtAuthGuard)
   @Post(':id/cancel')
   async cancelMeeting(
     @Param('id') meetingId: string,
@@ -100,6 +117,7 @@ export class MeetingsController {
     );
   }
 
+  @UseGuards(JwtAuthGuard)
   @Post('qr/scan')
   async scanQRCode(@Body() body: { payload: string }, @Request() req: any) {
     if (!body?.payload) {
@@ -108,6 +126,7 @@ export class MeetingsController {
     return this.meetingsService.scanQRCode(body.payload, req.user.sub);
   }
 
+  @UseGuards(JwtAuthGuard)
   @Get(':id')
   async getMeeting(@Param('id') meetingId: string) {
     const meeting = await this.meetingsService.getMeeting(meetingId);

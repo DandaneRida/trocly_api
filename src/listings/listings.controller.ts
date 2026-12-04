@@ -178,6 +178,21 @@ export class ListingsController {
   }
 
   /**
+   * Similar active listings in the same category/city (no prices)
+   * GET /listings/:id/similar
+   */
+  @Get(':id/similar')
+  async getSimilarListings(
+    @Param('id') listingId: string,
+    @Query('limit') limit = '6',
+  ) {
+    return this.listingsService.getSimilarListings(
+      listingId,
+      Math.min(parseInt(limit, 10) || 6, 12),
+    );
+  }
+
+  /**
    * Get single listing details
    * GET /listings/:id
    */

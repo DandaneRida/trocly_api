@@ -256,7 +256,59 @@ export class ListingsService implements OnModuleInit {
         .catch(() => {});
     }
 
+    if (saved.status === ListingStatus.ACTIVE) {
+      this.notifyMatchingWishlists(saved, userId).catch(() => {});
+    }
+
     return saved;
+  }
+
+  async notifyMatchingWishlists(listing: Listing, ownerId: string): Promise<number> {
+    if (!this.dataSource || !this.notificationsService) return 0;
+    try {
+      const rows: Array<{ user_id: string; title: string; category: string | null; keywords: string[] | null }> =
+        await this.dataSource.query(
+          `SELECT DISTINCT user_id, title, category, keywords
+           FROM wishlists
+           WHERE is_active = true AND user_id != $1
+           LIMIT 200`,
+          [ownerId],
+        );
+      if (!rows || rows.length === 0) return 0;
+
+      const haystack = `${listing.title || ''} ${listing.category || ''}`.toLowerCase();
+      const notifiedUsers = new Set<string>();
+
+      for (const w of rows) {
+        if (!w.user_id || notifiedUsers.has(w.user_id)) continue;
+        const wTokens = [
+          ...(w.title || '').toLowerCase().split(/\s+/),
+          ...(Array.isArray(w.keywords) ? w.keywords.map((k) => String(k).toLowerCase()) : []),
+        ].filter((t) => t.length >= 3);
+
+        const catMatch =
+          w.category &&
+          listing.category &&
+          w.category.toLowerCase() === listing.category.toLowerCase();
+        const wordMatch = wTokens.some((tok) => haystack.includes(tok));
+
+        if (wordMatch || (catMatch && wTokens.length === 0)) {
+          notifiedUsers.add(w.user_id);
+          this.notificationsService
+            .notifyUser(
+              w.user_id,
+              NotificationType.OFFER_RECEIVED,
+              'Objet de votre Wishlist publié ! ✨',
+              `« ${listing.title} » correspond à votre recherche « ${w.title} ».`,
+              { listingId: listing.id, route: `/listing/${listing.id}` },
+            )
+            .catch(() => {});
+        }
+      }
+      return notifiedUsers.size;
+    } catch {
+      return 0;
+    }
   }
 
   private computeNeighborhoodCoords(
@@ -474,7 +526,42 @@ export class ListingsService implements OnModuleInit {
     });
 
     if (!listing) throw new NotFoundException('Listing not found');
+
+    const prevViews = Number(listing.attributes?.views) || 0;
+    listing.attributes = {
+      ...listing.attributes,
+      views: prevViews + 1,
+    };
+    this.listingRepo.save(listing).catch(() => {});
+
     return listing;
+  }
+
+  async getSimilarListings(listingId: string, limit = 6): Promise<Listing[]> {
+    const current = await this.listingRepo.findOne({
+      where: { id: listingId },
+      relations: { city: true },
+    });
+    if (!current) return [];
+
+    const candidates = await this.listingRepo.find({
+      where: {
+        status: ListingStatus.ACTIVE,
+        category: current.category,
+      },
+      relations: { user: true, city: true },
+      order: { createdAt: 'DESC' },
+      take: 24,
+    });
+
+    const filtered = candidates.filter((item) => item.id !== listingId);
+    const curCity = current.city?.id;
+    filtered.sort((a, b) => {
+      const aSame = a.city?.id === curCity ? 1 : 0;
+      const bSame = b.city?.id === curCity ? 1 : 0;
+      return bSame - aSame;
+    });
+    return filtered.slice(0, limit);
   }
 
   /**

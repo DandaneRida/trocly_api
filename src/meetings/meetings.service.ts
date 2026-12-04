@@ -551,6 +551,57 @@ export class MeetingsService implements OnModuleInit {
   }
 
   /**
+   * Public certificate verification by reference (e.g. TRC-36CFD50D or full meeting UUID)
+   */
+  async verifyCertificateByRef(rawRef: string) {
+    const cleaned = (rawRef || '')
+      .toUpperCase()
+      .replace(/^TRC/i, '')
+      .replace(/[^A-F0-9]/g, '')
+      .toLowerCase();
+
+    if (cleaned.length < 6) {
+      throw new BadRequestException('Référence de certificat invalide.');
+    }
+
+    const candidates = await this.meetingRepo.find({
+      where: {
+        status: In([MeetingStatus.VALIDATED, MeetingStatus.COMPLETED]),
+      },
+      relations: { initiator: true, responder: true },
+      order: { updatedAt: 'DESC' },
+      take: 200,
+    });
+
+    const match = candidates.find((m) =>
+      (m.id || '').replace(/-/g, '').toLowerCase().startsWith(cleaned),
+    );
+
+    if (!match) {
+      return {
+        verified: false,
+        reference: rawRef.trim().toUpperCase(),
+        message: 'Aucun certificat d\'échange validé ne correspond à cette référence.',
+      };
+    }
+
+    const hex = match.id.replace(/-/g, '').toUpperCase();
+    const shortRef = `TRC-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
+    const initInitial = (match.initiator?.displayName || 'M')[0].toUpperCase();
+    const respInitial = (match.responder?.displayName || 'M')[0].toUpperCase();
+
+    return {
+      verified: true,
+      reference: shortRef,
+      status: match.status,
+      location: match.proposedLocation,
+      scheduledAt: match.scheduledAt,
+      validatedAt: match.scannedAt || match.updatedAt,
+      participantsMasked: `${initInitial}. ⇄ ${respInitial}.`,
+    };
+  }
+
+  /**
    * D4 - Automatic expiration of overdue meetings (scheduledAt + 2h)
    */
   @Cron(CronExpression.EVERY_5_MINUTES)

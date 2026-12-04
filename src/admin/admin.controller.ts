@@ -7,6 +7,7 @@ import {
   Param,
   Body,
   Query,
+  Request,
   UseGuards,
 } from '@nestjs/common';
 import { AdminService } from './admin.service';
@@ -40,6 +41,14 @@ export class AdminController {
   @Get('ai-cycles')
   async getAiAndCycles() {
     return this.adminService.getAiAndCyclesOverview();
+  }
+
+  @UseGuards(JwtAuthGuard, AdminGuard)
+  @Get('audit-logs')
+  async getAuditLogs(@Query('limit') limit?: string) {
+    return this.adminService.getAuditLogs(
+      limit ? Math.min(parseInt(limit, 10) || 100, 300) : 100,
+    );
   }
 
   // ==================== USERS CRUD ====================
@@ -88,8 +97,8 @@ export class AdminController {
 
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Delete('users/:id')
-  async deleteUser(@Param('id') id: string) {
-    return this.adminService.deleteUser(id);
+  async deleteUser(@Param('id') id: string, @Request() req: any) {
+    return this.adminService.deleteUser(id, req?.user?.email || req?.user?.sub);
   }
 
   // ==================== LISTINGS PRE-PUBLICATION REVIEW & CRUD ====================
@@ -118,8 +127,8 @@ export class AdminController {
 
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Patch('listings/:id/approve')
-  async approveListing(@Param('id') id: string) {
-    return this.adminService.approveListing(id);
+  async approveListing(@Param('id') id: string, @Request() req: any) {
+    return this.adminService.approveListing(id, req?.user?.email || req?.user?.sub);
   }
 
   @UseGuards(JwtAuthGuard, AdminGuard)
@@ -127,8 +136,13 @@ export class AdminController {
   async rejectListing(
     @Param('id') id: string,
     @Body() body?: { reason?: string },
+    @Request() req?: any,
   ) {
-    return this.adminService.rejectListing(id, body?.reason);
+    return this.adminService.rejectListing(
+      id,
+      body?.reason,
+      req?.user?.email || req?.user?.sub,
+    );
   }
 
   @UseGuards(JwtAuthGuard, AdminGuard)
@@ -136,14 +150,19 @@ export class AdminController {
   async updateListingStatus(
     @Param('id') id: string,
     @Body() body: { status: ListingStatus },
+    @Request() req: any,
   ) {
-    return this.adminService.updateListingStatus(id, body.status);
+    return this.adminService.updateListingStatus(
+      id,
+      body.status,
+      req?.user?.email || req?.user?.sub,
+    );
   }
 
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Delete('listings/:id')
-  async deleteListing(@Param('id') id: string) {
-    return this.adminService.deleteListing(id);
+  async deleteListing(@Param('id') id: string, @Request() req: any) {
+    return this.adminService.deleteListing(id, req?.user?.email || req?.user?.sub);
   }
 
   // ==================== EXCHANGES, REPORTS, METRICS ====================
@@ -188,12 +207,14 @@ export class AdminController {
       archiveListing?: boolean;
       adminNotes?: string;
     },
+    @Request() req: any,
   ) {
     return this.adminService.resolveReport(
       reportId,
       body?.status || ReportStatus.RESOLVED,
       body?.archiveListing === true,
       body?.adminNotes,
+      req?.user?.email || req?.user?.sub,
     );
   }
 }
