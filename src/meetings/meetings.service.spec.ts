@@ -117,6 +117,16 @@ describe('MeetingsService (Unit)', () => {
     expect(meetingRepo.save).toHaveBeenCalledWith(overdueMeeting);
   });
 
+  it('retries expireOverdueMeetings cleanly when Neon drops an idle connection', async () => {
+    meetingRepo.find
+      .mockRejectedValueOnce(new Error('Connection terminated unexpectedly'))
+      .mockResolvedValueOnce([]);
+
+    const count = await service.expireOverdueMeetings();
+    expect(count).toBe(0);
+    expect(meetingRepo.find).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects meeting acceptance by the proposer (only responder can accept and generate QR)', async () => {
     const future = new Date(Date.now() + 3600_000);
     meetingRepo.findOne.mockResolvedValue({

@@ -555,20 +555,54 @@ export class MeetingsService implements OnModuleInit {
    */
   @Cron(CronExpression.EVERY_5_MINUTES)
   async expireOverdueMeetings(): Promise<number> {
-    const now = new Date();
-    const overdue = await this.meetingRepo.find({
-      where: {
-        status: In([MeetingStatus.PROPOSED, MeetingStatus.ACCEPTED]),
-        expiresAt: LessThan(now),
-      },
-      relations: { initiator: true, responder: true },
-    });
+    const fetchOverdue = () =>
+      this.meetingRepo.find({
+        where: {
+          status: In([MeetingStatus.PROPOSED, MeetingStatus.ACCEPTED]),
+          expiresAt: LessThan(new Date()),
+        },
+        relations: { initiator: true, responder: true },
+      });
+
+    let overdue: Meeting[] = [];
+    try {
+      overdue = await fetchOverdue();
+    } catch (err: any) {
+      const msg = String(err?.message || err || '');
+      if (
+        /Connection terminated|ECONNRESET|terminating connection|connection error/i.test(
+          msg,
+        )
+      ) {
+        await new Promise((r) => setTimeout(r, 500));
+        try {
+          overdue = await fetchOverdue();
+        } catch (retryErr: any) {
+          this.logger.warn(
+            `Transient DB disconnect during expireOverdueMeetings retry: ${retryErr?.message || retryErr}`,
+          );
+          return 0;
+        }
+      } else {
+        this.logger.warn(
+          `expireOverdueMeetings skipped due to DB error: ${msg}`,
+        );
+        return 0;
+      }
+    }
 
     if (overdue.length === 0) return 0;
 
     for (const m of overdue) {
-      m.status = MeetingStatus.EXPIRED;
-      await this.meetingRepo.save(m);
+      try {
+        m.status = MeetingStatus.EXPIRED;
+        await this.meetingRepo.save(m);
+      } catch (saveErr: any) {
+        this.logger.warn(
+          `Could not mark meeting ${m.id} expired: ${saveErr?.message || saveErr}`,
+        );
+        continue;
+      }
 
       for (const uid of [m.initiator?.id, m.responder?.id].filter(Boolean)) {
         this.notificationsService
