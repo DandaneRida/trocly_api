@@ -3,6 +3,7 @@ import {
   Post,
   Delete,
   Param,
+  ParseUUIDPipe,
   UseInterceptors,
   UploadedFiles,
   UploadedFile,
@@ -65,7 +66,7 @@ export class UploadController {
   @UseInterceptors(FilesInterceptor('images', 10))
   async uploadListingImages(
     @UploadedFiles() files: Express.Multer.File[],
-    @Param('listingId') listingId: string,
+    @Param('listingId', ParseUUIDPipe) listingId: string,
     @Query('userId') userId?: string,
     @Request() req?: any,
   ) {
@@ -118,7 +119,7 @@ export class UploadController {
    */
   @Delete('listing/:listingId')
   async deleteListingImages(
-    @Param('listingId') listingId: string,
+    @Param('listingId', ParseUUIDPipe) listingId: string,
   ) {
     await this.uploadService.deleteListingImages(listingId);
 

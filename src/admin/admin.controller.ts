@@ -5,6 +5,7 @@ import {
   Patch,
   Delete,
   Param,
+  ParseUUIDPipe,
   Body,
   Query,
   Request,
@@ -79,7 +80,7 @@ export class AdminController {
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Patch('users/:id')
   async updateUser(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body()
     body: {
       displayName?: string;
@@ -97,7 +98,10 @@ export class AdminController {
 
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Delete('users/:id')
-  async deleteUser(@Param('id') id: string, @Request() req: any) {
+  async deleteUser(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Request() req: any,
+  ) {
     return this.adminService.deleteUser(id, req?.user?.email || req?.user?.sub);
   }
 
@@ -127,14 +131,17 @@ export class AdminController {
 
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Patch('listings/:id/approve')
-  async approveListing(@Param('id') id: string, @Request() req: any) {
+  async approveListing(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Request() req: any,
+  ) {
     return this.adminService.approveListing(id, req?.user?.email || req?.user?.sub);
   }
 
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Patch('listings/:id/reject')
   async rejectListing(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body?: { reason?: string },
     @Request() req?: any,
   ) {
@@ -148,7 +155,7 @@ export class AdminController {
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Patch('listings/:id/status')
   async updateListingStatus(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: { status: ListingStatus },
     @Request() req: any,
   ) {
@@ -161,7 +168,10 @@ export class AdminController {
 
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Delete('listings/:id')
-  async deleteListing(@Param('id') id: string, @Request() req: any) {
+  async deleteListing(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Request() req: any,
+  ) {
     return this.adminService.deleteListing(id, req?.user?.email || req?.user?.sub);
   }
 
@@ -200,7 +210,7 @@ export class AdminController {
   @UseGuards(JwtAuthGuard, AdminGuard)
   @Patch('reports/:id/resolve')
   async resolveReport(
-    @Param('id') reportId: string,
+    @Param('id', ParseUUIDPipe) reportId: string,
     @Body()
     body: {
       status?: ReportStatus;

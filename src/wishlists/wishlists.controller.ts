@@ -4,6 +4,7 @@ import {
   Post,
   Delete,
   Param,
+  ParseUUIDPipe,
   Body,
   Query,
   UseGuards,
@@ -38,7 +39,7 @@ export class WishlistsController {
   }
 
   @Delete(':id')
-  async deleteWishlist(@Request() req: any, @Param('id') id: string) {
+  async deleteWishlist(@Request() req: any, @Param('id', ParseUUIDPipe) id: string) {
     return this.wishlistsService.deleteWishlistItem(req.user.sub, id);
   }
 

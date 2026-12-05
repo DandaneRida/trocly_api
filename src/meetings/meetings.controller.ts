@@ -3,6 +3,7 @@ import {
   Post,
   Get,
   Param,
+  ParseUUIDPipe,
   Query,
   Body,
   UseGuards,
@@ -91,7 +92,7 @@ export class MeetingsController {
   @UseGuards(JwtAuthGuard)
   @Get('offer/:offerId')
   async getOfferMeetings(
-    @Param('offerId') offerId: string,
+    @Param('offerId', ParseUUIDPipe) offerId: string,
     @Request() req: any,
   ) {
     return this.meetingsService.getMeetingsByOffer(offerId, req.user.sub);
@@ -99,14 +100,14 @@ export class MeetingsController {
 
   @UseGuards(JwtAuthGuard)
   @Post(':id/accept')
-  async acceptMeeting(@Param('id') meetingId: string, @Request() req: any) {
+  async acceptMeeting(@Param('id', ParseUUIDPipe) meetingId: string, @Request() req: any) {
     return this.meetingsService.acceptMeeting(meetingId, req.user.sub);
   }
 
   @UseGuards(JwtAuthGuard)
   @Post(':id/cancel')
   async cancelMeeting(
-    @Param('id') meetingId: string,
+    @Param('id', ParseUUIDPipe) meetingId: string,
     @Body() body: { reason?: string },
     @Request() req: any,
   ) {
@@ -128,7 +129,7 @@ export class MeetingsController {
 
   @UseGuards(JwtAuthGuard)
   @Get(':id')
-  async getMeeting(@Param('id') meetingId: string) {
+  async getMeeting(@Param('id', ParseUUIDPipe) meetingId: string) {
     const meeting = await this.meetingsService.getMeeting(meetingId);
     if (!meeting) throw new NotFoundException('Rendez-vous introuvable');
     return meeting;

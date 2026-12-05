@@ -1,6 +1,7 @@
 import * as dns from 'dns';
 import * as net from 'net';
 import * as dotenv from 'dotenv';
+import { ValidationPipe } from '@nestjs/common';
 dotenv.config();
 
 try {
@@ -13,7 +14,6 @@ try {
 }
 
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
@@ -44,12 +44,13 @@ async function bootstrap() {
     credentials: true,
   });
 
-  // Phase 3.1: Global input validation & payload transformation
+  // Global input validation & payload transformation
   app.useGlobalPipes(
     new ValidationPipe({
       transform: true,
-      whitelist: false,
-      forbidUnknownValues: false,
+      whitelist: true,
+      forbidUnknownValues: true,
+      validationError: { target: false },
     }),
   );
 

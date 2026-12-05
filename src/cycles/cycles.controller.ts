@@ -4,6 +4,7 @@ import {
   Post,
   Patch,
   Param,
+  ParseUUIDPipe,
   Body,
   Query,
   UseGuards,
@@ -55,23 +56,23 @@ export class CyclesController {
   }
 
   @Get(':id')
-  async getCycle(@Param('id') id: string, @Request() req: any) {
+  async getCycle(@Param('id', ParseUUIDPipe) id: string, @Request() req: any) {
     return this.cyclesService.getCycleById(id, req.user.sub);
   }
 
   @Patch(':id/accept')
-  async acceptCycle(@Param('id') id: string, @Request() req: any) {
+  async acceptCycle(@Param('id', ParseUUIDPipe) id: string, @Request() req: any) {
     return this.cyclesService.acceptCycle(id, req.user.sub);
   }
 
   @Patch(':id/reject')
-  async rejectCycle(@Param('id') id: string, @Request() req: any) {
+  async rejectCycle(@Param('id', ParseUUIDPipe) id: string, @Request() req: any) {
     return this.cyclesService.rejectCycle(id, req.user.sub);
   }
 
   @Post(':id/messages')
   async addMessage(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body('content') content: string,
     @Request() req: any,
   ) {
@@ -79,7 +80,7 @@ export class CyclesController {
   }
 
   @Patch(':id/complete')
-  async completeCycle(@Param('id') id: string, @Request() req: any) {
+  async completeCycle(@Param('id', ParseUUIDPipe) id: string, @Request() req: any) {
     return this.cyclesService.completeCycle(id, req.user.sub);
   }
 
@@ -88,7 +89,7 @@ export class CyclesController {
    * GET /cycles/:id/meeting-point
    */
   @Get(':id/meeting-point')
-  async getMeetingPoint(@Param('id') id: string, @Request() req: any) {
+  async getMeetingPoint(@Param('id', ParseUUIDPipe) id: string, @Request() req: any) {
     return this.cyclesService.getOptimalMeetingPoint(id, req.user.sub);
   }
 
@@ -97,7 +98,7 @@ export class CyclesController {
    * GET /cycles/:id/qr
    */
   @Get(':id/qr')
-  async getCycleQr(@Param('id') id: string, @Request() req: any) {
+  async getCycleQr(@Param('id', ParseUUIDPipe) id: string, @Request() req: any) {
     return this.cyclesService.getMyCycleQr(id, req.user.sub);
   }
 
@@ -107,7 +108,7 @@ export class CyclesController {
    */
   @Post(':id/scan-qr')
   async scanCycleQr(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body('payload') payload: string,
     @Request() req: any,
   ) {

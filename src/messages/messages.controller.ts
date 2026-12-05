@@ -5,6 +5,7 @@ import {
   Patch,
   Delete,
   Param,
+  ParseUUIDPipe,
   Query,
   Body,
   UseGuards,
@@ -33,7 +34,7 @@ export class MessagesController {
 
   @Get('offer/:offerId')
   async getOfferMessages(
-    @Param('offerId') offerId: string,
+    @Param('offerId', ParseUUIDPipe) offerId: string,
     @Request() req: any,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
@@ -48,7 +49,7 @@ export class MessagesController {
 
   @Post('offer/:offerId')
   async sendMessage(
-    @Param('offerId') offerId: string,
+    @Param('offerId', ParseUUIDPipe) offerId: string,
     @Body() body: { content: string },
     @Request() req: any,
   ) {
@@ -79,7 +80,10 @@ export class MessagesController {
   }
 
   @Patch('offer/:offerId/read')
-  async markOfferRead(@Param('offerId') offerId: string, @Request() req: any) {
+  async markOfferRead(
+    @Param('offerId', ParseUUIDPipe) offerId: string,
+    @Request() req: any,
+  ) {
     const marked = await this.messagesService.markOfferMessagesAsRead(
       offerId,
       req.user.sub,
@@ -110,7 +114,10 @@ export class MessagesController {
   }
 
   @Delete(':id')
-  async deleteMessage(@Param('id') messageId: string, @Request() req: any) {
+  async deleteMessage(
+    @Param('id', ParseUUIDPipe) messageId: string,
+    @Request() req: any,
+  ) {
     return this.messagesService.deleteMessage(messageId, req.user.sub);
   }
 }

@@ -4,6 +4,7 @@ import {
   Post,
   Delete,
   Param,
+  ParseUUIDPipe,
   UseGuards,
   Request,
 } from '@nestjs/common';
@@ -28,7 +29,7 @@ export class FavoritesController {
 
   @Post(':listingId')
   async addFavorite(
-    @Param('listingId') listingId: string,
+    @Param('listingId', ParseUUIDPipe) listingId: string,
     @Request() req: any,
   ) {
     return this.favoritesService.addFavorite(req.user.sub, listingId);
@@ -36,7 +37,7 @@ export class FavoritesController {
 
   @Delete(':listingId')
   async removeFavorite(
-    @Param('listingId') listingId: string,
+    @Param('listingId', ParseUUIDPipe) listingId: string,
     @Request() req: any,
   ) {
     return this.favoritesService.removeFavorite(req.user.sub, listingId);

@@ -5,6 +5,7 @@ import {
   Patch,
   Delete,
   Param,
+  ParseUUIDPipe,
   Body,
   Query,
   BadRequestException,
@@ -183,7 +184,7 @@ export class ListingsController {
    */
   @Get(':id/similar')
   async getSimilarListings(
-    @Param('id') listingId: string,
+    @Param('id', ParseUUIDPipe) listingId: string,
     @Query('limit') limit = '6',
   ) {
     return this.listingsService.getSimilarListings(
@@ -197,7 +198,7 @@ export class ListingsController {
    * GET /listings/:id
    */
   @Get(':id')
-  async getListingDetail(@Param('id') listingId: string) {
+  async getListingDetail(@Param('id', ParseUUIDPipe) listingId: string) {
     return this.listingsService.getListingById(listingId);
   }
 
@@ -242,7 +243,7 @@ export class ListingsController {
   @Patch(':id/status')
   async changeStatus(
     @Request() req: any,
-    @Param('id') listingId: string,
+    @Param('id', ParseUUIDPipe) listingId: string,
     @Body('status') status: ListingStatus,
   ) {
     const userId = req.user?.sub;
@@ -265,7 +266,7 @@ export class ListingsController {
   @Patch(':id')
   async updateListing(
     @Request() req: any,
-    @Param('id') listingId: string,
+    @Param('id', ParseUUIDPipe) listingId: string,
     @Body()
     body: Partial<{
       title: string;
@@ -292,7 +293,7 @@ export class ListingsController {
    */
   @UseGuards(JwtAuthGuard)
   @Delete(':id')
-  async deleteListing(@Request() req: any, @Param('id') listingId: string) {
+  async deleteListing(@Request() req: any, @Param('id', ParseUUIDPipe) listingId: string) {
     const userId = req.user?.sub;
     if (!userId) {
       throw new BadRequestException('User identification missing from token');

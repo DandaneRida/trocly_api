@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Param,
+  ParseUUIDPipe,
   Body,
   UseGuards,
   Request,
@@ -42,7 +43,9 @@ export class ReviewsController {
    * GET /reviews/user/:userId/received
    */
   @Get('user/:userId/received')
-  async getUserReviews(@Param('userId') userId: string) {
+  async getUserReviews(
+    @Param('userId', ParseUUIDPipe) userId: string,
+  ) {
     return this.reviewsService.getUserReviews(userId);
   }
 
@@ -51,7 +54,9 @@ export class ReviewsController {
    * GET /reviews/user/:userId/given
    */
   @Get('user/:userId/given')
-  async getReviewsGiven(@Param('userId') userId: string) {
+  async getReviewsGiven(
+    @Param('userId', ParseUUIDPipe) userId: string,
+  ) {
     return this.reviewsService.getReviewsGivenByUser(userId);
   }
 
@@ -60,7 +65,9 @@ export class ReviewsController {
    * GET /reviews/user/:userId/stats
    */
   @Get('user/:userId/stats')
-  async getUserStats(@Param('userId') userId: string) {
+  async getUserStats(
+    @Param('userId', ParseUUIDPipe) userId: string,
+  ) {
     return this.reviewsService.getUserStats(userId);
   }
 
@@ -71,7 +78,7 @@ export class ReviewsController {
   @Get('meeting/:meetingId')
   @UseGuards(JwtAuthGuard)
   async getMeetingReview(
-    @Param('meetingId') meetingId: string,
+    @Param('meetingId', ParseUUIDPipe) meetingId: string,
     @Request() req: any,
   ) {
     return this.reviewsService.getReviewForMeeting(meetingId, req.user.sub);

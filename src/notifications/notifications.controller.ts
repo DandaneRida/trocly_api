@@ -4,6 +4,7 @@ import {
   Post,
   Patch,
   Param,
+  ParseUUIDPipe,
   Body,
   Query,
   UseGuards,
@@ -40,7 +41,10 @@ export class NotificationsController {
   }
 
   @Patch(':id/read')
-  async markAsRead(@Param('id') id: string, @Request() req: any) {
+  async markAsRead(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Request() req: any,
+  ) {
     return this.notificationsService.markAsRead(id, req.user.sub);
   }
 

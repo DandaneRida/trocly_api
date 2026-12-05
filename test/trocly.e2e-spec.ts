@@ -90,6 +90,13 @@ describe('Trocly Full Integration Flow (e2e)', () => {
     validCityId = res.body[0].id;
   });
 
+  it('rejects malformed UUID route parameters with 400', async () => {
+    await request(app.getHttpServer())
+      .get('/listings/not-a-uuid')
+      .expect(400);
+    await request(app.getHttpServer()).get('/cities/1').expect(200);
+  });
+
   it('2. Registers two distinct users via OTP + JWT', async () => {
     tokenA = await registerUser(phoneA, 'User A E2E');
     tokenB = await registerUser(phoneB, 'User B E2E');
@@ -443,5 +450,10 @@ describe('Trocly Full Integration Flow (e2e)', () => {
       .set('Authorization', `Bearer ${adminLogin.body.accessToken}`)
       .expect(200);
     expect(Array.isArray(auditLogs.body)).toBe(true);
+
+    // Malformed UUID returns 400 Bad Request instead of 500 DB error
+    await request(app.getHttpServer())
+      .get('/listings/not-a-uuid')
+      .expect(400);
   });
 });

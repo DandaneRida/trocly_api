@@ -4,6 +4,7 @@ import {
   Post,
   Patch,
   Param,
+  ParseUUIDPipe,
   Body,
   Query,
   UseGuards,
@@ -56,13 +57,17 @@ export class ReportsController {
 
   @UseGuards(AdminGuard)
   @Get('user/:userId')
-  async getUserReports(@Param('userId') userId: string) {
+  async getUserReports(
+    @Param('userId', ParseUUIDPipe) userId: string,
+  ) {
     return this.reportsService.getUserReports(userId);
   }
 
   @UseGuards(AdminGuard)
   @Get('listing/:listingId')
-  async getListingReports(@Param('listingId') listingId: string) {
+  async getListingReports(
+    @Param('listingId', ParseUUIDPipe) listingId: string,
+  ) {
     return this.reportsService.getListingReports(listingId);
   }
 
@@ -72,7 +77,7 @@ export class ReportsController {
   @UseGuards(AdminGuard)
   @Patch(':id/status')
   async updateReportStatus(
-    @Param('id') reportId: string,
+    @Param('id', ParseUUIDPipe) reportId: string,
     @Body('status') status: ReportStatus,
     @Body('adminNotes') adminNotes?: string,
   ) {
@@ -88,7 +93,7 @@ export class ReportsController {
   @UseGuards(AdminGuard)
   @Post('admin/suspend/:userId')
   async suspendUser(
-    @Param('userId') userId: string,
+    @Param('userId', ParseUUIDPipe) userId: string,
     @Body('reason') reason?: string,
   ) {
     return this.reportsService.suspendUser(
@@ -102,7 +107,9 @@ export class ReportsController {
    */
   @UseGuards(AdminGuard)
   @Post('admin/reactivate/:userId')
-  async reactivateUser(@Param('userId') userId: string) {
+  async reactivateUser(
+    @Param('userId', ParseUUIDPipe) userId: string,
+  ) {
     return this.reportsService.reactivateUser(userId);
   }
 

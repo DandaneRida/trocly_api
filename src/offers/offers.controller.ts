@@ -4,6 +4,7 @@ import {
   Post,
   Patch,
   Param,
+  ParseUUIDPipe,
   Body,
   UseGuards,
   Request,
@@ -48,30 +49,30 @@ export class OffersController {
 
   @Get('listing/:listingId')
   async getListingOffers(
-    @Param('listingId') listingId: string,
+    @Param('listingId', ParseUUIDPipe) listingId: string,
     @Request() req: any,
   ) {
     return this.offersService.getListingOffers(listingId, req.user.sub);
   }
 
   @Get(':id')
-  async getOffer(@Param('id') offerId: string) {
+  async getOffer(@Param('id', ParseUUIDPipe) offerId: string) {
     return this.offersService.getOfferById(offerId);
   }
 
   @Patch(':id/accept')
-  async acceptOffer(@Param('id') offerId: string, @Request() req: any) {
+  async acceptOffer(@Param('id', ParseUUIDPipe) offerId: string, @Request() req: any) {
     return this.offersService.acceptOffer(offerId, req.user.sub);
   }
 
   @Patch(':id/reject')
-  async rejectOffer(@Param('id') offerId: string, @Request() req: any) {
+  async rejectOffer(@Param('id', ParseUUIDPipe) offerId: string, @Request() req: any) {
     return this.offersService.rejectOffer(offerId, req.user.sub);
   }
 
   @Post(':id/counter')
   async createCounterOffer(
-    @Param('id') originalOfferId: string,
+    @Param('id', ParseUUIDPipe) originalOfferId: string,
     @Body()
     body: {
       counterListingIds: string[];

@@ -6,6 +6,7 @@ import {
   Delete,
   Body,
   Param,
+  ParseUUIDPipe,
   UseGuards,
   Request,
 } from '@nestjs/common';
@@ -51,7 +52,7 @@ export class UsersController {
    */
   @UseGuards(JwtAuthGuard)
   @Post(':id/block')
-  async blockUser(@Request() req: any, @Param('id') id: string) {
+  async blockUser(@Request() req: any, @Param('id', ParseUUIDPipe) id: string) {
     return this.profileService.blockUser(req.user.sub, id);
   }
 
@@ -61,7 +62,7 @@ export class UsersController {
    */
   @UseGuards(JwtAuthGuard)
   @Delete(':id/block')
-  async unblockUser(@Request() req: any, @Param('id') id: string) {
+  async unblockUser(@Request() req: any, @Param('id', ParseUUIDPipe) id: string) {
     return this.profileService.unblockUser(req.user.sub, id);
   }
 
@@ -70,7 +71,7 @@ export class UsersController {
    * GET /users/:id/public-profile
    */
   @Get(':id/public-profile')
-  async publicProfile(@Param('id') id: string) {
+  async publicProfile(@Param('id', ParseUUIDPipe) id: string) {
     return this.profileService.getPublicProfile(id);
   }
 }
