@@ -284,7 +284,10 @@ export class AdminService implements OnModuleInit {
     if (status) where.status = status;
     return this.reportRepo.find({
       where,
-      relations: { reporter: true, reportedListing: true },
+      relations: {
+        reporter: true,
+        reportedListing: { user: true, city: true },
+      },
       order: { createdAt: 'DESC' },
       take: limit,
     });
@@ -308,6 +311,9 @@ export class AdminService implements OnModuleInit {
     const meetings = await this.meetingRepo.find({
       where: { status: MeetingStatus.VALIDATED },
       relations: { initiator: true, responder: true },
+    });
+    const allReports = await this.reportRepo.find({
+      relations: { reportedListing: { user: true } },
     });
 
     const filtered = search
@@ -335,6 +341,12 @@ export class AdminService implements OnModuleInit {
       const exchanges = meetings.filter(
         (m) => m.initiator?.id === u.id || m.responder?.id === u.id,
       ).length;
+      const userReports = allReports.filter(
+        (r) => r.reportedUserId === u.id || r.reportedListing?.user?.id === u.id,
+      );
+      const pendingReportsCount = userReports.filter(
+        (r) => r.status !== ReportStatus.RESOLVED,
+      ).length;
       return {
         id: u.id,
         displayName: u.displayName,
@@ -352,6 +364,8 @@ export class AdminService implements OnModuleInit {
         exchangesCount: exchanges,
         reviewsCount: userReviews.length,
         averageRating: avgRating,
+        reportsCount: userReports.length,
+        pendingReportsCount,
         createdAt: u.createdAt,
       };
     });
