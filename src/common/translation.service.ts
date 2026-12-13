@@ -38,6 +38,17 @@ const STATIC_DICTIONARY: Record<string, string> = {
 export class TranslationService {
   private readonly logger = new Logger(TranslationService.name);
   private readonly cache = new Map<string, string>();
+  private readonly MAX_CACHE_SIZE = 2000;
+
+  private setCache(key: string, value: string) {
+    if (this.cache.size >= this.MAX_CACHE_SIZE) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.cache.delete(oldestKey);
+      }
+    }
+    this.cache.set(key, value);
+  }
 
   isAlreadyArabic(text?: string | null): boolean {
     if (!text) return false;
@@ -81,7 +92,7 @@ export class TranslationService {
             .join('')
             .trim();
           if (translated && this.isAlreadyArabic(translated)) {
-            this.cache.set(clean, translated);
+            this.setCache(clean, translated);
             return translated;
           }
         }
@@ -102,7 +113,7 @@ export class TranslationService {
           !translated.toUpperCase().includes('MYMEMORY WARNING') &&
           this.isAlreadyArabic(translated)
         ) {
-          this.cache.set(clean, translated);
+          this.setCache(clean, translated);
           return translated;
         }
       }

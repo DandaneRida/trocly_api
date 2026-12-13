@@ -21,9 +21,11 @@ export class NotificationsController {
 
   @Get()
   async getMyNotifications(@Request() req: any, @Query('limit') limit?: string) {
+    const parsed = limit ? parseInt(limit, 10) : 40;
+    const safeLimit = Number.isNaN(parsed) ? 40 : Math.min(Math.max(parsed, 1), 100);
     return this.notificationsService.getUserNotifications(
       req.user.sub,
-      limit ? parseInt(limit, 10) : 40,
+      safeLimit,
     );
   }
 

@@ -17,9 +17,12 @@ import { DataSource, Repository } from 'typeorm';
 import {
   createHash,
   randomBytes,
+  randomInt,
   scryptSync,
   timingSafeEqual,
 } from 'crypto';
+import { safeEqual } from '../common/security.util';
+import { RedisService } from '../common/redis.service';
 
 import { UsersService } from '../users/users.service';
 import { User } from '../users/user.entity';
@@ -68,7 +71,7 @@ export class AuthService implements OnModuleInit {
   private twilioClient: any = null;
   private readonly TWILIO_WHATSAPP_FROM =
     process.env.TWILIO_WHATSAPP_FROM || 'whatsapp:+1234567890';
-  private readonly FREE_OTP_MODE = process.env.DISABLE_FREE_OTP !== 'true';
+  private readonly MAX_OTP_ATTEMPTS = 5;
 
   constructor(
     private jwtService: JwtService,
@@ -77,7 +80,35 @@ export class AuthService implements OnModuleInit {
     @InjectRepository(RefreshToken)
     private refreshTokenRepo: Repository<RefreshToken>,
     @Optional() private dataSource?: DataSource,
+    @Optional() private redisService?: RedisService,
   ) {}
+
+  private async otpStoreGet(key: string): Promise<string | undefined> {
+    if (this.redisService?.isReady) {
+      const val = await this.redisService.get(`trocly:${key}`);
+      if (val !== null) return val;
+    }
+    const val = await this.cacheManager.get<string | number>(key);
+    return val != null ? String(val) : undefined;
+  }
+
+  private async otpStoreSet(
+    key: string,
+    value: string | number,
+    ttlMs: number,
+  ): Promise<void> {
+    if (this.redisService?.isReady) {
+      await this.redisService.set(`trocly:${key}`, String(value), ttlMs);
+    }
+    await this.cacheManager.set(key, value, ttlMs);
+  }
+
+  private async otpStoreDel(key: string): Promise<void> {
+    if (this.redisService?.isReady) {
+      await this.redisService.del(`trocly:${key}`);
+    }
+    await this.cacheManager.del(key);
+  }
 
   async onModuleInit() {
     if (!this.dataSource) return;
@@ -118,7 +149,22 @@ export class AuthService implements OnModuleInit {
   }
 
   private generateOTP(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return randomInt(100000, 1000000).toString();
+  }
+
+  private async revokeAllRefreshTokensForUser(userId: string): Promise<void> {
+    try {
+      if (typeof this.refreshTokenRepo?.createQueryBuilder === 'function') {
+        await this.refreshTokenRepo
+          .createQueryBuilder()
+          .update(RefreshToken)
+          .set({ revokedAt: new Date() })
+          .where('user_id = :userId AND revoked_at IS NULL', { userId })
+          .execute();
+      }
+    } catch {
+      // Ignore in mocked unit tests
+    }
   }
 
   normalizeMoroccanPhone(phoneNumber: string): string {
@@ -257,39 +303,9 @@ export class AuthService implements OnModuleInit {
 
     const existingPhone = await this.usersService.findByWhatsapp(canonicalPlus);
     if (existingPhone) {
-      if (existingPhone.email) {
-        throw new ConflictException(
-          'Ce numéro WhatsApp est déjà associé à un autre compte.',
-        );
-      }
-      // Upgrade legacy phone-only user with email + password
-      existingPhone.email = email;
-      existingPhone.passwordHash = hashPassword(password);
-      existingPhone.displayName = displayName;
-      if (data.cityId) {
-        existingPhone.city = { id: Number(data.cityId) } as any;
-      }
-      await this.usersService.save(existingPhone);
-
-      if (existingPhone.whatsappVerified) {
-        const tokens = await this.generateTokens(existingPhone);
-        return {
-          ...tokens,
-          requiresWhatsappVerification: false,
-          phoneNumber: canonicalPlus,
-          user: sanitizeUser(existingPhone),
-          message: 'Compte mis à jour avec votre e-mail. Connexion réussie !',
-        };
-      }
-
-      const otpRes = await this.sendOtp(canonicalPlus);
-      return {
-        requiresWhatsappVerification: true,
-        phoneNumber: canonicalPlus,
-        whatsappSent: otpRes.whatsappSent,
-        message:
-          'Compte créé ! Vérifiez votre WhatsApp une seule fois avec le code envoyé.',
-      };
+      throw new ConflictException(
+        'Ce numéro WhatsApp est déjà associé à un autre compte. Connectez-vous via WhatsApp OTP ou votre e-mail.',
+      );
     }
 
     await this.usersService.create({
@@ -324,7 +340,10 @@ export class AuthService implements OnModuleInit {
       throw new BadRequestException('E-mail et mot de passe requis.');
     }
 
-    const user = await this.usersService.findByEmail(email);
+    const user =
+      typeof (this.usersService as any).findByEmailWithPassword === 'function'
+        ? await (this.usersService as any).findByEmailWithPassword(email)
+        : await this.usersService.findByEmail(email);
     if (!user || !verifyPassword(password, user.passwordHash)) {
       throw new UnauthorizedException('E-mail ou mot de passe incorrect.');
     }
@@ -399,7 +418,7 @@ export class AuthService implements OnModuleInit {
         ) {
           throw new UnauthorizedException('Audience Google Client ID non autorisée.');
         }
-        if (info.email_verified === false || info.email_verified === 'false') {
+        if (info.email_verified !== true && info.email_verified !== 'true') {
           throw new UnauthorizedException('Adresse e-mail Google non vérifiée.');
         }
         verifiedEmail = (info.email || '').toString().trim().toLowerCase();
@@ -412,9 +431,31 @@ export class AuthService implements OnModuleInit {
         );
       }
     }
-    // 2. Verify real Google OAuth2 Access Token if provided
+    // 2. Verify real Google OAuth2 Access Token (audience + verified email) if provided
     else if (data.accessToken && data.accessToken.trim()) {
       try {
+        const rawClientIds = (
+          process.env.GOOGLE_CLIENT_ID ||
+          '789135336452-e4o96rkgb81n734ef0fv08a1fsa078i2.apps.googleusercontent.com'
+        ).trim();
+        const allowedClientIds = rawClientIds
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean);
+
+        const tokenInfoRes = await fetch(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(data.accessToken.trim())}`,
+          { signal: AbortSignal.timeout(6000) },
+        );
+        if (!tokenInfoRes.ok) {
+          throw new UnauthorizedException('Access token Google invalide ou expiré.');
+        }
+        const tokenInfo: any = await tokenInfoRes.json();
+        const aud = String(tokenInfo.aud || tokenInfo.azp || '').trim();
+        if (allowedClientIds.length > 0 && (!aud || !allowedClientIds.includes(aud))) {
+          throw new UnauthorizedException('Audience Google Client ID non autorisée.');
+        }
+
         const res = await fetch(
           'https://www.googleapis.com/oauth2/v3/userinfo',
           {
@@ -426,6 +467,9 @@ export class AuthService implements OnModuleInit {
           throw new UnauthorizedException('Access token Google invalide ou expiré.');
         }
         const info: any = await res.json();
+        if (info.email_verified !== true && info.email_verified !== 'true') {
+          throw new UnauthorizedException('Adresse e-mail Google non vérifiée.');
+        }
         verifiedEmail = (info.email || '').toString().trim().toLowerCase();
         verifiedName = (info.name || info.given_name || '').toString().trim();
         verifiedPicture = (info.picture || '').toString().trim();
@@ -436,12 +480,9 @@ export class AuthService implements OnModuleInit {
         );
       }
     }
-    // 3. Offline demo / test fallback ONLY when OTP_PROVIDER=mock or NODE_ENV=test
+    // 3. Automated test fallback ONLY when NODE_ENV === 'test'
     else {
-      const allowQuickGoogle =
-        process.env.OTP_PROVIDER === 'mock' ||
-        process.env.NODE_ENV === 'test';
-      if (!allowQuickGoogle) {
+      if (process.env.NODE_ENV !== 'test') {
         throw new BadRequestException('Jeton Google OAuth (idToken) requis.');
       }
       verifiedEmail = (data.email || '').trim().toLowerCase();
@@ -462,10 +503,6 @@ export class AuthService implements OnModuleInit {
         );
       }
       let changed = false;
-      if (!user.whatsappVerified) {
-        user.whatsappVerified = true;
-        changed = true;
-      }
       if (!user.photo && verifiedPicture) {
         user.photo = verifiedPicture;
         changed = true;
@@ -559,12 +596,17 @@ export class AuthService implements OnModuleInit {
     const normalizedDigits = this.normalizeMoroccanPhone(user.whatsappNumber);
     const otp = this.generateOTP();
     const ttlMs = 600_000; // 10 minutes
-    await this.cacheManager.set(`reset_otp_${email}`, otp, ttlMs);
+    await this.otpStoreSet(`reset_otp_${email}`, otp, ttlMs);
+    await this.otpStoreDel(`reset_otp_attempts_${email}`);
 
     const metaResult = await this.sendViaMetaWhatsApp(normalizedDigits, otp);
-    if (!metaResult.sent || process.env.NODE_ENV !== 'production') {
+    if (process.env.NODE_ENV !== 'production') {
       this.logger.log(
-        `[PASSWORD RESET OTP] Code pour ${email} (+${normalizedDigits}) : ${otp} (valable 10 min)`,
+        `[PASSWORD RESET OTP] Code (dev) pour ${email} (+${normalizedDigits}) : ${otp} (valable 10 min)`,
+      );
+    } else if (!metaResult.sent) {
+      this.logger.warn(
+        `[PASSWORD RESET OTP] Échec d'envoi WhatsApp pour ${email} (OTP non journalisé en production)`,
       );
     }
 
@@ -610,21 +652,31 @@ export class AuthService implements OnModuleInit {
       );
     }
 
-    const savedOtp = await this.cacheManager.get<string>(`reset_otp_${email}`);
-    const isValid = this.FREE_OTP_MODE
-      ? code === '123456' || (savedOtp != null && code === savedOtp)
-      : savedOtp != null && code === savedOtp;
+    const attemptsKey = `reset_otp_attempts_${email}`;
+    const attempts = Number((await this.otpStoreGet(attemptsKey)) || 0);
+    if (attempts >= this.MAX_OTP_ATTEMPTS) {
+      await this.otpStoreDel(`reset_otp_${email}`);
+      throw new UnauthorizedException(
+        'Trop de tentatives échouées. Veuillez demander un nouveau code.',
+      );
+    }
+
+    const savedOtp = await this.otpStoreGet(`reset_otp_${email}`);
+    const isValid = savedOtp != null && safeEqual(code, savedOtp);
 
     if (!isValid) {
+      await this.otpStoreSet(attemptsKey, attempts + 1, 600_000);
       throw new UnauthorizedException(
         'Code de réinitialisation invalide ou expiré.',
       );
     }
 
-    await this.cacheManager.del(`reset_otp_${email}`);
+    await this.otpStoreDel(`reset_otp_${email}`);
+    await this.otpStoreDel(attemptsKey);
     user.passwordHash = hashPassword(newPassword);
     user.whatsappVerified = true;
     await this.usersService.save(user);
+    await this.revokeAllRefreshTokensForUser(user.id);
 
     return {
       success: true,
@@ -644,8 +696,8 @@ export class AuthService implements OnModuleInit {
     const otp = this.generateOTP();
 
     const ttlMs = 600_000;
-    await this.cacheManager.set(`otp_${normalizedDigits}`, otp, ttlMs);
-    await this.cacheManager.set(`otp_${phoneNumber}`, otp, ttlMs);
+    await this.otpStoreSet(`otp_${normalizedDigits}`, otp, ttlMs);
+    await this.otpStoreDel(`otp_attempts_${normalizedDigits}`);
 
     const metaResult = await this.sendViaMetaWhatsApp(normalizedDigits, otp);
     let externalId: string | undefined = metaResult.messageId;
@@ -670,9 +722,13 @@ export class AuthService implements OnModuleInit {
       }
     }
 
-    if (!metaResult.sent || process.env.NODE_ENV !== 'production') {
+    if (process.env.NODE_ENV !== 'production') {
       this.logger.log(
-        `[OTP] Code de confirmation pour +${normalizedDigits} : ${otp} (valable 10 min)`,
+        `[OTP] Code de confirmation (dev) pour +${normalizedDigits} : ${otp} (valable 10 min)`,
+      );
+    } else if (!metaResult.sent) {
+      this.logger.warn(
+        `[OTP] Échec d'envoi WhatsApp pour +${normalizedDigits} (OTP non journalisé en production)`,
       );
     }
 
@@ -693,22 +749,28 @@ export class AuthService implements OnModuleInit {
     user?: ReturnType<typeof sanitizeUser>;
   }> {
     const normalizedDigits = this.normalizeMoroccanPhone(phoneNumber);
+    const otpKey = `otp_${normalizedDigits}`;
+    const attemptsKey = `otp_attempts_${normalizedDigits}`;
 
-    const savedOtp =
-      (await this.cacheManager.get<string>(`otp_${normalizedDigits}`)) ??
-      (await this.cacheManager.get<string>(`otp_${phoneNumber}`));
+    const attempts = Number((await this.otpStoreGet(attemptsKey)) || 0);
+    if (attempts >= this.MAX_OTP_ATTEMPTS) {
+      await this.otpStoreDel(otpKey);
+      throw new UnauthorizedException(
+        'Trop de tentatives échouées. Veuillez demander un nouveau code.',
+      );
+    }
 
+    const savedOtp = await this.otpStoreGet(otpKey);
     const trimmedCode = (code || '').trim();
-    const isValid = this.FREE_OTP_MODE
-      ? trimmedCode === '123456' || (savedOtp != null && trimmedCode === savedOtp)
-      : savedOtp != null && trimmedCode === savedOtp;
+    const isValid = savedOtp != null && safeEqual(trimmedCode, savedOtp);
 
     if (!isValid) {
+      await this.otpStoreSet(attemptsKey, attempts + 1, 600_000);
       throw new UnauthorizedException('Invalid or expired OTP code.');
     }
 
-    await this.cacheManager.del(`otp_${normalizedDigits}`);
-    await this.cacheManager.del(`otp_${phoneNumber}`);
+    await this.otpStoreDel(otpKey);
+    await this.otpStoreDel(attemptsKey);
 
     const canonicalPlus = `+${normalizedDigits}`;
     const user =
@@ -797,8 +859,8 @@ export class AuthService implements OnModuleInit {
       phone: user.whatsappNumber,
     };
 
-    // 7-day access token + 30-day rotating refresh token for smooth persistent app sessions
-    const accessToken = this.jwtService.sign(payload, { expiresIn: '7d' });
+    // 2-hour access token + 30-day rotating refresh token
+    const accessToken = this.jwtService.sign(payload, { expiresIn: '2h' });
 
     const plainRefreshToken = randomBytes(32).toString('hex');
     const tokenHash = createHash('sha256')

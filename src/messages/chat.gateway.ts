@@ -11,12 +11,27 @@ import { Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Server, Socket } from 'socket.io';
 import { MessagesService } from './messages.service';
+import { getJwtSecret, sanitizeMeetingForUser } from '../common/security.util';
+
+const wsAllowedOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
 
 /**
  * C4 - Real-time chat via Socket.IO with JWT handshake authentication
  */
 @WebSocketGateway({
-  cors: { origin: '*', credentials: true },
+  cors: {
+    origin:
+      wsAllowedOrigins.length > 0
+        ? wsAllowedOrigins
+        : process.env.NODE_ENV === 'production'
+          ? false
+          : true,
+    credentials:
+      wsAllowedOrigins.length > 0 || process.env.NODE_ENV !== 'production',
+  },
 })
 @Injectable()
 export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
@@ -40,10 +55,6 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     if (typeof headerAuth === 'string' && headerAuth.startsWith('Bearer ')) {
       return headerAuth.slice(7).trim();
     }
-    const queryToken = client.handshake.query?.token;
-    if (typeof queryToken === 'string' && queryToken.trim()) {
-      return queryToken.replace(/^Bearer\s+/i, '');
-    }
     return null;
   }
 
@@ -57,8 +68,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     try {
       const payload = this.jwtService.verify(token, {
-        secret: process.env.JWT_SECRET || 'secret-temporaire-dev',
-        ignoreExpiration: true,
+        secret: getJwtSecret(),
+        ignoreExpiration: false,
       });
       if (!payload?.sub || payload.pendingProfile) {
         client.disconnect(true);
@@ -68,15 +79,28 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       this.connectedUsers.set(payload.sub, client.id);
       client.join(`user-${payload.sub}`);
     } catch {
-      client.emit('error', { message: 'Invalid JWT token' });
+      client.emit('error', { message: 'Invalid or expired JWT token' });
       client.disconnect(true);
     }
   }
 
   handleDisconnect(client: Socket) {
     const userId = client.data?.userId;
-    if (userId && this.connectedUsers.get(userId) === client.id) {
-      this.connectedUsers.delete(userId);
+    if (userId) {
+      if (this.connectedUsers.get(userId) === client.id) {
+        this.connectedUsers.delete(userId);
+      }
+      for (const [roomId, typing] of this.typingUsers.entries()) {
+        if (typing.delete(userId)) {
+          this.server?.to(roomId).emit('users-typing', {
+            typingUsers: Array.from(typing),
+            timestamp: new Date(),
+          });
+          if (typing.size === 0) {
+            this.typingUsers.delete(roomId);
+          }
+        }
+      }
     }
   }
 
@@ -207,21 +231,33 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     participantIds?: Array<string | undefined | null>;
   }) {
     if (!this.server) return;
-    const wire = {
-      action: payload.action,
-      offerId: payload.offerId,
-      actorId: payload.actorId || '',
-      meeting: payload.meeting,
-      timestamp: new Date().toISOString(),
-    };
-    if (payload.offerId) {
-      this.server.to(`offer-${payload.offerId}`).emit('meeting-updated', wire);
-    }
     const uniqueUsers = new Set(
       (payload.participantIds || []).filter((id): id is string => Boolean(id)),
     );
-    for (const uid of uniqueUsers) {
-      this.server.to(`user-${uid}`).emit('meeting-updated', wire);
+    const timestamp = new Date().toISOString();
+
+    if (uniqueUsers.size > 0) {
+      // Emit tailored payload per participant so each user receives ONLY their own QR payload and avoids duplicate room+user toasts
+      for (const uid of uniqueUsers) {
+        this.server.to(`user-${uid}`).emit('meeting-updated', {
+          action: payload.action,
+          offerId: payload.offerId,
+          actorId: payload.actorId || '',
+          meeting: sanitizeMeetingForUser(payload.meeting, uid),
+          timestamp,
+        });
+      }
+      return;
+    }
+
+    if (payload.offerId) {
+      this.server.to(`offer-${payload.offerId}`).emit('meeting-updated', {
+        action: payload.action,
+        offerId: payload.offerId,
+        actorId: payload.actorId || '',
+        meeting: sanitizeMeetingForUser(payload.meeting, null),
+        timestamp,
+      });
     }
   }
 
@@ -269,6 +305,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     if (!userId || !data?.offerId) return;
 
     const roomId = `offer-${data.offerId}`;
+    // Only allow typing notifications from sockets that passed join-offer authorization
+    if (!client.rooms.has(roomId)) return;
+
     if (!this.typingUsers.has(roomId)) {
       this.typingUsers.set(roomId, new Set());
     }
@@ -278,6 +317,9 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       typing.add(userId);
     } else {
       typing.delete(userId);
+      if (typing.size === 0) {
+        this.typingUsers.delete(roomId);
+      }
     }
 
     this.server.to(roomId).emit('users-typing', {
@@ -317,6 +359,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     if (!userId || !data?.offerId) return;
 
     const roomId = `offer-${data.offerId}`;
+    if (!client.rooms.has(roomId)) return;
+
     client.leave(roomId);
     this.clearTypingIndicator(roomId, userId);
 

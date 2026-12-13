@@ -185,7 +185,7 @@ export class ReportsService implements OnModuleInit {
   }
 
   /**
-   * Suspend a user account (admin moderation)
+   * Suspend a user account (admin moderation) and revoke active refresh tokens
    */
   async suspendUser(userId: string, reason: string): Promise<{ message: string }> {
     const user = await this.userRepo.findOne({ where: { id: userId } });
@@ -194,7 +194,18 @@ export class ReportsService implements OnModuleInit {
       throw new NotFoundException('User not found');
     }
 
-    return { message: `User ${userId} has been suspended. Reason: ${reason}` };
+    user.isActive = false;
+    await this.userRepo.save(user);
+    await this.dataSource
+      ?.query(
+        `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+        [userId],
+      )
+      .catch(() => {});
+
+    return {
+      message: `L'utilisateur ${user.displayName || userId} a été suspendu. Motif : ${reason || 'Modération'}`,
+    };
   }
 
   /**
@@ -207,7 +218,12 @@ export class ReportsService implements OnModuleInit {
       throw new NotFoundException('User not found');
     }
 
-    return { message: `User ${userId} has been reactivated` };
+    user.isActive = true;
+    await this.userRepo.save(user);
+
+    return {
+      message: `L'utilisateur ${user.displayName || userId} a été réactivé`,
+    };
   }
 
   /**

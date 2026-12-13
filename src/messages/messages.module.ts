@@ -8,7 +8,6 @@ import { ChatGateway } from './chat.gateway';
 import { Offer } from '../offers/offer.entity';
 import { User } from '../users/user.entity';
 import { AuthModule } from '../auth/auth.module';
-import { ContentModerationService } from '../common/content-moderation.service';
 
 @Module({
   imports: [TypeOrmModule.forFeature([Message, Offer, User]), AuthModule],
@@ -16,7 +15,6 @@ import { ContentModerationService } from '../common/content-moderation.service';
     MessagesService,
     ExternalChatService,
     ChatGateway,
-    ContentModerationService,
   ],
   controllers: [MessagesController],
   exports: [MessagesService, ExternalChatService, ChatGateway],

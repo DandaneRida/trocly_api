@@ -33,6 +33,20 @@ export class UsersService {
     });
   }
 
+  /**
+   * Explicitly includes passwordHash (select: false on entity) ONLY for credential verification.
+   */
+  async findByEmailWithPassword(email: string): Promise<User | null> {
+    const clean = (email || '').trim().toLowerCase();
+    if (!clean) return null;
+    return this.usersRepository
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .leftJoinAndSelect('user.city', 'city')
+      .where('LOWER(user.email) = LOWER(:email)', { email: clean })
+      .getOne();
+  }
+
   async create(userData: Partial<User>): Promise<User> {
     const user = this.usersRepository.create(userData);
     return this.usersRepository.save(user);

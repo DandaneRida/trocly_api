@@ -25,27 +25,27 @@ export class CycleOffer {
   @Column({ name: 'cycle_key', type: 'varchar', length: 140, unique: true })
   cycleKey: string;
 
-  @ManyToOne(() => User, { eager: true })
+  @ManyToOne(() => User)
   @JoinColumn({ name: 'user_a_id' })
   userA: Relation<User>;
 
-  @ManyToOne(() => Listing, { eager: true })
+  @ManyToOne(() => Listing)
   @JoinColumn({ name: 'listing_a_id' })
   listingA: Relation<Listing>;
 
-  @ManyToOne(() => User, { eager: true })
+  @ManyToOne(() => User)
   @JoinColumn({ name: 'user_b_id' })
   userB: Relation<User>;
 
-  @ManyToOne(() => Listing, { eager: true })
+  @ManyToOne(() => Listing)
   @JoinColumn({ name: 'listing_b_id' })
   listingB: Relation<Listing>;
 
-  @ManyToOne(() => User, { eager: true })
+  @ManyToOne(() => User)
   @JoinColumn({ name: 'user_c_id' })
   userC: Relation<User>;
 
-  @ManyToOne(() => Listing, { eager: true })
+  @ManyToOne(() => Listing)
   @JoinColumn({ name: 'listing_c_id' })
   listingC: Relation<Listing>;
 

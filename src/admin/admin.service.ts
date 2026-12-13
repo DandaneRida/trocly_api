@@ -20,6 +20,7 @@ import { Wishlist } from '../wishlists/wishlist.entity';
 import { CycleOffer } from '../cycles/cycle-offer.entity';
 import { CyclesService } from '../cycles/cycles.service';
 import { hashPassword, verifyPassword } from '../auth/auth.service';
+import { safeEqual } from '../common/security.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ListingsService } from '../listings/listings.service';
 import { TranslationService } from '../common/translation.service';
@@ -51,43 +52,51 @@ export class AdminService implements OnModuleInit {
   async loginAdmin(email: string, password: string) {
     const cleanEmail = (email || '').trim().toLowerCase();
     const cleanPass = (password || '').trim();
+    if (!cleanEmail || !cleanPass) {
+      throw new UnauthorizedException('Identifiants administrateur invalides');
+    }
 
-    const expectedEmail = (process.env.ADMIN_EMAIL || 'admin@trocly.ma')
-      .trim()
-      .toLowerCase();
-    const expectedPassword = (
-      process.env.ADMIN_PASSWORD || 'TroclyAdmin2026!'
-    ).trim();
+    // Env-configured super-admin ONLY when explicitly set (zero hardcoded fallback password!)
+    const envEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+    const envPassword = (process.env.ADMIN_PASSWORD || '').trim();
 
-    if (cleanEmail === expectedEmail && cleanPass === expectedPassword) {
+    if (
+      envEmail &&
+      envPassword &&
+      safeEqual(cleanEmail, envEmail) &&
+      safeEqual(cleanPass, envPassword)
+    ) {
       const accessToken = this.jwtService.sign(
-        { sub: 'trocly-admin', role: 'admin', email: expectedEmail },
-        { expiresIn: '24h' },
+        { sub: 'trocly-admin', role: 'super_admin', email: envEmail },
+        { expiresIn: '12h' },
       );
 
       return {
         accessToken,
         admin: {
-          email: expectedEmail,
+          email: envEmail,
           name: 'Administrateur Trocly',
           role: 'super_admin',
         },
       };
     }
 
-    // Also allow any DB user promoted to role === 'admin'
-    const dbAdmin = await this.userRepo.findOne({
-      where: { email: cleanEmail },
-    });
+    // Allow any DB user promoted to role === 'admin' / 'super_admin' (explicitly select passwordHash)
+    const dbAdmin = await this.userRepo
+      .createQueryBuilder('user')
+      .addSelect('user.passwordHash')
+      .where('LOWER(user.email) = LOWER(:email)', { email: cleanEmail })
+      .getOne();
+
     if (
       dbAdmin &&
-      dbAdmin.role === 'admin' &&
+      (dbAdmin.role === 'admin' || dbAdmin.role === 'super_admin') &&
       dbAdmin.isActive !== false &&
       verifyPassword(cleanPass, dbAdmin.passwordHash)
     ) {
       const accessToken = this.jwtService.sign(
-        { sub: dbAdmin.id, role: 'admin', email: dbAdmin.email },
-        { expiresIn: '24h' },
+        { sub: dbAdmin.id, role: dbAdmin.role, email: dbAdmin.email },
+        { expiresIn: '12h' },
       );
       return {
         accessToken,
@@ -95,7 +104,7 @@ export class AdminService implements OnModuleInit {
           id: dbAdmin.id,
           email: dbAdmin.email,
           name: dbAdmin.displayName,
-          role: 'admin',
+          role: dbAdmin.role,
         },
       };
     }
@@ -167,69 +176,65 @@ export class AdminService implements OnModuleInit {
   }
 
   async getDashboardStats() {
-    const totalUsers = await this.userRepo.count();
-    const verifiedUsers = await this.userRepo.count({
-      where: { whatsappVerified: true },
-    });
-    const suspendedUsers = await this.userRepo.count({
-      where: { isActive: false },
-    });
+    const [
+      totalUsers,
+      verifiedUsers,
+      suspendedUsers,
+      newUsersThisWeekRows,
+      totalListings,
+      pendingReviewListings,
+      activeListings,
+      rejectedListings,
+      exchangedListings,
+      totalOffers,
+      pendingOffers,
+      acceptedOffers,
+      rejectedOffers,
+      totalMeetings,
+      proposedMeetings,
+      acceptedMeetings,
+      validatedMeetings,
+      cancelledMeetings,
+      reviewAggRows,
+      totalReports,
+      pendingReports,
+      resolvedReports,
+    ] = await Promise.all([
+      this.userRepo.count(),
+      this.userRepo.count({ where: { whatsappVerified: true } }),
+      this.userRepo.count({ where: { isActive: false } }),
+      this.dataSource
+        .query(
+          `SELECT COUNT(*)::int AS cnt FROM users WHERE created_at >= NOW() - INTERVAL '7 days'`,
+        )
+        .catch(() => [{ cnt: 0 }]),
+      this.listingRepo.count(),
+      this.listingRepo.count({ where: { status: ListingStatus.PENDING_REVIEW } }),
+      this.listingRepo.count({ where: { status: ListingStatus.ACTIVE } }),
+      this.listingRepo.count({ where: { status: ListingStatus.REJECTED } }),
+      this.listingRepo.count({ where: { status: ListingStatus.EXCHANGED } }),
+      this.offerRepo.count(),
+      this.offerRepo.count({ where: { status: OfferStatus.PENDING } }),
+      this.offerRepo.count({ where: { status: OfferStatus.ACCEPTED } }),
+      this.offerRepo.count({ where: { status: OfferStatus.REJECTED } }),
+      this.meetingRepo.count(),
+      this.meetingRepo.count({ where: { status: MeetingStatus.PROPOSED } }),
+      this.meetingRepo.count({ where: { status: MeetingStatus.ACCEPTED } }),
+      this.meetingRepo.count({ where: { status: MeetingStatus.VALIDATED } }),
+      this.meetingRepo.count({ where: { status: MeetingStatus.CANCELLED } }),
+      this.dataSource
+        .query(
+          `SELECT COUNT(*)::int AS total, COALESCE(ROUND(AVG(rating)::numeric, 1), 0)::float AS avg FROM reviews`,
+        )
+        .catch(() => [{ total: 0, avg: 0 }]),
+      this.reportRepo.count(),
+      this.reportRepo.count({ where: { status: ReportStatus.PENDING } }),
+      this.reportRepo.count({ where: { status: ReportStatus.RESOLVED } }),
+    ]);
 
-    const totalListings = await this.listingRepo.count();
-    const pendingReviewListings = await this.listingRepo.count({
-      where: { status: ListingStatus.PENDING_REVIEW },
-    });
-    const activeListings = await this.listingRepo.count({
-      where: { status: ListingStatus.ACTIVE },
-    });
-    const rejectedListings = await this.listingRepo.count({
-      where: { status: ListingStatus.REJECTED },
-    });
-    const exchangedListings = await this.listingRepo.count({
-      where: { status: ListingStatus.EXCHANGED },
-    });
-
-    const totalOffers = await this.offerRepo.count();
-    const pendingOffers = await this.offerRepo.count({
-      where: { status: OfferStatus.PENDING },
-    });
-    const acceptedOffers = await this.offerRepo.count({
-      where: { status: OfferStatus.ACCEPTED },
-    });
-    const rejectedOffers = await this.offerRepo.count({
-      where: { status: OfferStatus.REJECTED },
-    });
-
-    const totalMeetings = await this.meetingRepo.count();
-    const proposedMeetings = await this.meetingRepo.count({
-      where: { status: MeetingStatus.PROPOSED },
-    });
-    const acceptedMeetings = await this.meetingRepo.count({
-      where: { status: MeetingStatus.ACCEPTED },
-    });
-    const validatedMeetings = await this.meetingRepo.count({
-      where: { status: MeetingStatus.VALIDATED },
-    });
-    const cancelledMeetings = await this.meetingRepo.count({
-      where: { status: MeetingStatus.CANCELLED },
-    });
-
-    const totalReviews = await this.reviewRepo.count();
-    const reviews = await this.reviewRepo.find();
-    const averageRating =
-      totalReviews > 0
-        ? Math.round(
-            (reviews.reduce((sum, r) => sum + r.rating, 0) / totalReviews) * 10,
-          ) / 10
-        : 0;
-
-    const totalReports = await this.reportRepo.count();
-    const pendingReports = await this.reportRepo.count({
-      where: { status: ReportStatus.PENDING },
-    });
-    const resolvedReports = await this.reportRepo.count({
-      where: { status: ReportStatus.RESOLVED },
-    });
+    const totalReviews = Number(reviewAggRows?.[0]?.total || 0);
+    const averageRating = Number(reviewAggRows?.[0]?.avg || 0);
+    const newThisWeek = Number(newUsersThisWeekRows?.[0]?.cnt || 0);
 
     return {
       users: {
@@ -237,7 +242,7 @@ export class AdminService implements OnModuleInit {
         verifiedWhatsapp: verifiedUsers,
         suspended: suspendedUsers,
         activeToday: totalUsers - suspendedUsers,
-        newThisWeek: 0,
+        newThisWeek,
       },
       listings: {
         total: totalListings,
@@ -297,44 +302,84 @@ export class AdminService implements OnModuleInit {
   // ==================== FULL USER CRUD ====================
 
   async getAllUsers(search?: string, limit = 200): Promise<any[]> {
-    const users = await this.userRepo.find({
-      relations: { city: true, listings: true },
-      order: { createdAt: 'DESC' },
-      take: limit,
-    });
-    const reviews = await this.reviewRepo.find({
-      relations: { reviewee: true },
-    });
-    const meetings = await this.meetingRepo.find({
-      where: { status: MeetingStatus.VALIDATED },
-      relations: { initiator: true, responder: true },
-    });
+    const safeLimit = Math.min(Math.max(limit || 200, 1), 500);
+    const qb = this.userRepo
+      .createQueryBuilder('u')
+      .leftJoinAndSelect('u.city', 'city')
+      .orderBy('u.createdAt', 'DESC')
+      .take(safeLimit);
 
-    const filtered = search
-      ? users.filter((u) => {
-          const q = search.toLowerCase();
-          return (
-            (u.displayName || '').toLowerCase().includes(q) ||
-            (u.email || '').toLowerCase().includes(q) ||
-            (u.whatsappNumber || '').toLowerCase().includes(q) ||
-            (u.city?.name || '').toLowerCase().includes(q)
-          );
-        })
-      : users;
+    if (search && search.trim()) {
+      const q = `%${search.trim().replace(/[%_\\]/g, '\\$&')}%`;
+      qb.andWhere(
+        `(u.display_name ILIKE :q OR u.email ILIKE :q OR u.whatsapp_number ILIKE :q OR city.name ILIKE :q)`,
+        { q },
+      );
+    }
 
-    return filtered.map((u) => {
-      const userReviews = reviews.filter((r) => r.reviewee?.id === u.id);
-      const avgRating =
-        userReviews.length > 0
-          ? Math.round(
-              (userReviews.reduce((s, r) => s + r.rating, 0) /
-                userReviews.length) *
-                10,
-            ) / 10
-          : null;
-      const exchanges = meetings.filter(
-        (m) => m.initiator?.id === u.id || m.responder?.id === u.id,
-      ).length;
+    const users = await qb.getMany();
+    if (users.length === 0) return [];
+    const userIds = users.map((u) => u.id);
+
+    const [listingAgg, reviewAgg, meetingAgg] = await Promise.all([
+      this.dataSource
+        .query(
+          `SELECT user_id,
+                  COUNT(*)::int AS total,
+                  COUNT(*) FILTER (WHERE status = 'active')::int AS active
+           FROM listings
+           WHERE user_id = ANY($1::uuid[])
+           GROUP BY user_id`,
+          [userIds],
+        )
+        .catch(() => []),
+      this.dataSource
+        .query(
+          `SELECT reviewee_id AS user_id,
+                  COUNT(*)::int AS cnt,
+                  ROUND(AVG(rating)::numeric, 1)::float AS avg
+           FROM reviews
+           WHERE reviewee_id = ANY($1::uuid[])
+           GROUP BY reviewee_id`,
+          [userIds],
+        )
+        .catch(() => []),
+      this.dataSource
+        .query(
+          `SELECT uid AS user_id, COUNT(*)::int AS cnt
+           FROM (
+             SELECT initiator_id AS uid FROM meetings WHERE status IN ('validated', 'completed') AND initiator_id = ANY($1::uuid[])
+             UNION ALL
+             SELECT responder_id AS uid FROM meetings WHERE status IN ('validated', 'completed') AND responder_id = ANY($1::uuid[])
+           ) t
+           GROUP BY uid`,
+          [userIds],
+        )
+        .catch(() => []),
+    ]);
+
+    const listingMap = new Map<string, { total: number; active: number }>();
+    for (const r of listingAgg) {
+      listingMap.set(r.user_id, {
+        total: Number(r.total || 0),
+        active: Number(r.active || 0),
+      });
+    }
+    const reviewMap = new Map<string, { cnt: number; avg: number | null }>();
+    for (const r of reviewAgg) {
+      reviewMap.set(r.user_id, {
+        cnt: Number(r.cnt || 0),
+        avg: r.cnt > 0 ? Number(r.avg) : null,
+      });
+    }
+    const meetingMap = new Map<string, number>();
+    for (const r of meetingAgg) {
+      meetingMap.set(r.user_id, Number(r.cnt || 0));
+    }
+
+    return users.map((u) => {
+      const lStat = listingMap.get(u.id);
+      const rStat = reviewMap.get(u.id);
       return {
         id: u.id,
         displayName: u.displayName,
@@ -345,13 +390,11 @@ export class AdminService implements OnModuleInit {
         isActive: u.isActive !== false,
         city: u.city?.name || 'Meknès',
         cityId: u.city?.id || 1,
-        listingsCount: u.listings?.length || 0,
-        activeListingsCount:
-          u.listings?.filter((l) => l.status === ListingStatus.ACTIVE).length ||
-          0,
-        exchangesCount: exchanges,
-        reviewsCount: userReviews.length,
-        averageRating: avgRating,
+        listingsCount: lStat?.total || 0,
+        activeListingsCount: lStat?.active || 0,
+        exchangesCount: meetingMap.get(u.id) || 0,
+        reviewsCount: rStat?.cnt || 0,
+        averageRating: rStat?.avg ?? null,
         createdAt: u.createdAt,
       };
     });
@@ -372,15 +415,18 @@ export class AdminService implements OnModuleInit {
     return `+${digits}`;
   }
 
-  async createUser(data: {
-    displayName: string;
-    email?: string;
-    password?: string;
-    whatsappNumber: string;
-    cityId?: number;
-    role?: string;
-    whatsappVerified?: boolean;
-  }) {
+  async createUser(
+    data: {
+      displayName: string;
+      email?: string;
+      password?: string;
+      whatsappNumber: string;
+      cityId?: number;
+      role?: string;
+      whatsappVerified?: boolean;
+    },
+    actor?: string,
+  ) {
     const displayName = (data.displayName || '').trim();
     if (!displayName) {
       throw new BadRequestException('Le nom complet est requis.');
@@ -422,6 +468,13 @@ export class AdminService implements OnModuleInit {
     });
 
     const saved = await this.userRepo.save(user);
+    await this.recordAudit(
+      actor,
+      'create_user',
+      'user',
+      saved.id,
+      `role=${saved.role}, email=${saved.email || ''}`,
+    );
     return {
       id: saved.id,
       displayName: saved.displayName,
@@ -446,6 +499,7 @@ export class AdminService implements OnModuleInit {
       isActive?: boolean;
       whatsappVerified?: boolean;
     },
+    actor?: string,
   ) {
     const user = await this.userRepo.findOne({
       where: { id: userId },
@@ -496,6 +550,24 @@ export class AdminService implements OnModuleInit {
     }
 
     const saved = await this.userRepo.save(user);
+    if (
+      data.isActive === false ||
+      (data.password && data.password.trim().length >= 6)
+    ) {
+      await this.dataSource
+        .query(
+          `UPDATE refresh_tokens SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
+          [saved.id],
+        )
+        .catch(() => {});
+    }
+    await this.recordAudit(
+      actor,
+      'update_user',
+      'user',
+      saved.id,
+      `role=${saved.role}, active=${saved.isActive}`,
+    );
     return {
       id: saved.id,
       displayName: saved.displayName,
@@ -513,6 +585,20 @@ export class AdminService implements OnModuleInit {
     if (!user) throw new NotFoundException('Utilisateur introuvable');
 
     await this.dataSource.transaction(async (manager) => {
+      // Use PostgreSQL SAVEPOINTs around optional table cleanups so a missing table
+      // never aborts the enclosing transaction with SQLSTATE 25P02.
+      let spIdx = 0;
+      const safeExec = async (sql: string, params: any[]) => {
+        const sp = `sp_del_u_${++spIdx}`;
+        await manager.query(`SAVEPOINT ${sp}`);
+        try {
+          await manager.query(sql, params);
+          await manager.query(`RELEASE SAVEPOINT ${sp}`);
+        } catch {
+          await manager.query(`ROLLBACK TO SAVEPOINT ${sp}`);
+        }
+      };
+
       // Delete user's listings safely first
       const userListings: Array<{ id: string }> = await manager.query(
         `SELECT id FROM listings WHERE user_id = $1`,
@@ -521,47 +607,40 @@ export class AdminService implements OnModuleInit {
       const listingIds = userListings.map((l) => l.id);
 
       if (listingIds.length > 0) {
-        await manager
-          .query(`DELETE FROM favorites WHERE listing_id = ANY($1::uuid[])`, [listingIds])
-          .catch(() => {});
-        await manager
-          .query(`DELETE FROM reports WHERE reported_listing_id = ANY($1::uuid[])`, [listingIds])
-          .catch(() => {});
-        await manager
-          .query(`DELETE FROM offer_items WHERE listing_id = ANY($1::uuid[])`, [listingIds])
-          .catch(() => {});
+        await safeExec(`DELETE FROM favorites WHERE listing_id = ANY($1::uuid[])`, [listingIds]);
+        await safeExec(`DELETE FROM reports WHERE reported_listing_id = ANY($1::uuid[])`, [listingIds]);
+        await safeExec(`DELETE FROM offer_items WHERE listing_id = ANY($1::uuid[])`, [listingIds]);
+        await safeExec(
+          `DELETE FROM cycle_offers WHERE listing_a_id = ANY($1::uuid[]) OR listing_b_id = ANY($1::uuid[]) OR listing_c_id = ANY($1::uuid[])`,
+          [listingIds],
+        );
         await manager.query(`DELETE FROM listings WHERE id = ANY($1::uuid[])`, [listingIds]);
       }
 
       // Clean user-level dependencies
-      await manager.query(`DELETE FROM refresh_tokens WHERE user_id = $1`, [userId]).catch(() => {});
-      await manager.query(`DELETE FROM favorites WHERE user_id = $1`, [userId]).catch(() => {});
-      await manager.query(`DELETE FROM device_tokens WHERE user_id = $1`, [userId]).catch(() => {});
-      await manager.query(`DELETE FROM notifications WHERE user_id = $1`, [userId]).catch(() => {});
-      await manager.query(`DELETE FROM messages WHERE sender_id = $1`, [userId]).catch(() => {});
-      await manager
-        .query(`DELETE FROM reviews WHERE reviewer_id = $1 OR reviewee_id = $1`, [userId])
-        .catch(() => {});
-      await manager
-        .query(`DELETE FROM reports WHERE reporter_id = $1 OR reported_user_id = $1`, [userId])
-        .catch(() => {});
-      await manager
-        .query(`DELETE FROM meetings WHERE initiator_id = $1 OR responder_id = $1`, [userId])
-        .catch(() => {});
+      await safeExec(`DELETE FROM refresh_tokens WHERE user_id = $1`, [userId]);
+      await safeExec(`DELETE FROM favorites WHERE user_id = $1`, [userId]);
+      await safeExec(`DELETE FROM wishlists WHERE user_id = $1`, [userId]);
+      await safeExec(`DELETE FROM user_blocks WHERE blocker_id = $1 OR blocked_id = $1`, [userId]);
+      await safeExec(
+        `DELETE FROM cycle_offers WHERE user_a_id = $1 OR user_b_id = $1 OR user_c_id = $1`,
+        [userId],
+      );
+      await safeExec(`DELETE FROM device_tokens WHERE user_id = $1`, [userId]);
+      await safeExec(`DELETE FROM notifications WHERE user_id = $1`, [userId]);
+      await safeExec(`DELETE FROM messages WHERE sender_id = $1`, [userId]);
+      await safeExec(`DELETE FROM reviews WHERE reviewer_id = $1 OR reviewee_id = $1`, [userId]);
+      await safeExec(`DELETE FROM reports WHERE reporter_id = $1 OR reported_user_id = $1`, [userId]);
+      await safeExec(`DELETE FROM meetings WHERE initiator_id = $1 OR responder_id = $1`, [userId]);
+
       const userOffers: Array<{ id: string }> = await manager
         .query(`SELECT id FROM offers WHERE initiator_id = $1 OR responder_id = $1`, [userId])
         .catch(() => []);
       if (userOffers.length > 0) {
         const offerIds = userOffers.map((o) => o.id);
-        await manager
-          .query(`DELETE FROM messages WHERE offer_id = ANY($1::uuid[])`, [offerIds])
-          .catch(() => {});
-        await manager
-          .query(`DELETE FROM offer_items WHERE offer_id = ANY($1::uuid[])`, [offerIds])
-          .catch(() => {});
-        await manager
-          .query(`DELETE FROM offers WHERE id = ANY($1::uuid[])`, [offerIds])
-          .catch(() => {});
+        await safeExec(`DELETE FROM messages WHERE offer_id = ANY($1::uuid[])`, [offerIds]);
+        await safeExec(`DELETE FROM offer_items WHERE offer_id = ANY($1::uuid[])`, [offerIds]);
+        await safeExec(`DELETE FROM offers WHERE id = ANY($1::uuid[])`, [offerIds]);
       }
 
       await manager.query(`DELETE FROM users WHERE id = $1`, [userId]);
@@ -583,41 +662,30 @@ export class AdminService implements OnModuleInit {
     filters: { status?: string; category?: string; search?: string } = {},
     limit = 200,
   ): Promise<any[]> {
-    const listings = await this.listingRepo.find({
-      relations: { user: true, city: true },
-      order: { createdAt: 'DESC' },
-      take: limit,
-    });
+    const qb = this.listingRepo
+      .createQueryBuilder('l')
+      .leftJoinAndSelect('l.user', 'user')
+      .leftJoinAndSelect('l.city', 'city')
+      .orderBy('l.createdAt', 'DESC')
+      .take(Math.min(Math.max(limit || 200, 1), 500));
 
-    return listings
-      .filter((l) => {
-        if (
-          filters.status &&
-          filters.status !== 'all' &&
-          l.status !== filters.status
-        ) {
-          return false;
-        }
-        if (
-          filters.category &&
-          filters.category !== 'all' &&
-          l.category !== filters.category
-        ) {
-          return false;
-        }
-        if (filters.search) {
-          const q = filters.search.toLowerCase();
-          const match =
-            (l.title || '').toLowerCase().includes(q) ||
-            (l.titleAr || '').toLowerCase().includes(q) ||
-            (l.description || '').toLowerCase().includes(q) ||
-            (l.user?.displayName || '').toLowerCase().includes(q) ||
-            (l.city?.name || '').toLowerCase().includes(q);
-          if (!match) return false;
-        }
-        return true;
-      })
-      .map((l) => ({
+    if (filters.status && filters.status !== 'all') {
+      qb.andWhere('l.status = :status', { status: filters.status });
+    }
+    if (filters.category && filters.category !== 'all') {
+      qb.andWhere('l.category = :category', { category: filters.category });
+    }
+    if (filters.search && filters.search.trim()) {
+      const q = `%${filters.search.trim().replace(/[%_\\]/g, '\\$&')}%`;
+      qb.andWhere(
+        `(l.title ILIKE :q OR l.title_ar ILIKE :q OR l.description ILIKE :q OR user.display_name ILIKE :q OR city.name ILIKE :q)`,
+        { q },
+      );
+    }
+
+    const listings = await qb.getMany();
+
+    return listings.map((l) => ({
         id: l.id,
         title: l.title,
         titleAr: l.titleAr || '',
@@ -906,20 +974,21 @@ export class AdminService implements OnModuleInit {
   }
 
   async getPopularCategories(limit = 10): Promise<any[]> {
-    const listings = await this.listingRepo.find();
-    const categoryCount = new Map();
+    const safeLimit = Math.min(Math.max(limit || 10, 1), 50);
+    const rows = await this.listingRepo
+      .createQueryBuilder('l')
+      .select('l.category', 'category')
+      .addSelect('COUNT(*)::int', 'count')
+      .where('l.category IS NOT NULL')
+      .groupBy('l.category')
+      .orderBy('COUNT(*)', 'DESC')
+      .limit(safeLimit)
+      .getRawMany<{ category: string; count: string | number }>();
 
-    for (const listing of listings) {
-      categoryCount.set(
-        listing.category,
-        (categoryCount.get(listing.category) || 0) + 1,
-      );
-    }
-
-    return Array.from(categoryCount.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, limit)
-      .map(([category, count]) => ({ category, count }));
+    return rows.map((r) => ({
+      category: r.category,
+      count: Number(r.count || 0),
+    }));
   }
 
   async resolveReport(

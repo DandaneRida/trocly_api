@@ -1,22 +1,24 @@
 import { Type } from 'class-transformer';
 import {
   IsArray,
-  IsNumber,
+  IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
-  MinLength,
 } from 'class-validator';
 
+/**
+ * Request payload for submitting a blind mutual exchange review.
+ */
 export class CreateReviewDto {
-  @IsString()
-  @MinLength(1)
+  @IsUUID()
   meetingId!: string;
 
   @Type(() => Number)
-  @IsNumber()
+  @IsInt()
   @Min(1)
   @Max(5)
   rating!: number;

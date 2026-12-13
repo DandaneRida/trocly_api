@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { Favorite } from './favorite.entity';
 import { Listing } from '../listings/listing.entity';
+import { sanitizeListingForPublic } from '../common/security.util';
 
 @Injectable()
 export class FavoritesService implements OnModuleInit {
@@ -33,7 +34,8 @@ export class FavoritesService implements OnModuleInit {
     });
     return favs
       .map((f) => f.listing)
-      .filter((l): l is Listing => !!l && l.status === ('active' as any));
+      .filter((l): l is Listing => !!l && l.status === ('active' as any))
+      .map((l) => sanitizeListingForPublic(l));
   }
 
   async getFavoriteIds(userId: string): Promise<string[]> {

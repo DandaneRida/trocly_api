@@ -7,14 +7,13 @@ import { OffersController } from './offers.controller';
 import { Listing } from '../listings/listing.entity';
 import { User } from '../users/user.entity';
 import { AuthModule } from '../auth/auth.module';
-import { ContentModerationService } from '../common/content-moderation.service';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Offer, OfferItem, Listing, User]),
     AuthModule,
   ],
-  providers: [OffersService, ContentModerationService],
+  providers: [OffersService],
   controllers: [OffersController],
   exports: [OffersService],
 })

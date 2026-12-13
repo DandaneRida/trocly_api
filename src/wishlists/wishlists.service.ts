@@ -15,6 +15,7 @@ import { Favorite } from '../favorites/favorite.entity';
 import { User } from '../users/user.entity';
 import { ContentModerationService } from '../common/content-moderation.service';
 import { TranslationService } from '../common/translation.service';
+import { sanitizeListingForPublic } from '../common/security.util';
 
 @Injectable()
 export class WishlistsService implements OnModuleInit {
@@ -429,7 +430,7 @@ export class WishlistsService implements OnModuleInit {
       }
 
       return {
-        ...cand,
+        ...sanitizeListingForPublic(cand),
         matchScore: Math.min(99, score),
         matchedWishlistTitle,
         matchReason:

@@ -13,6 +13,7 @@ import { User } from '../users/user.entity';
 import { calculateTrustScore } from '../users/trust-score';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
+import { sanitizeReviewForPublic } from '../common/security.util';
 
 @Injectable()
 export class ReviewsService implements OnModuleInit {
@@ -45,76 +46,106 @@ export class ReviewsService implements OnModuleInit {
       tags?: string[];
     },
   ): Promise<Review> {
-    const meeting = await this.meetingRepo.findOne({
-      where: { id: meetingId },
-      relations: { initiator: true, responder: true },
-    });
-
-    if (!meeting) throw new NotFoundException('Rendez-vous introuvable');
     if (
-      meeting.status !== MeetingStatus.VALIDATED &&
-      meeting.status !== MeetingStatus.COMPLETED
+      typeof data.rating !== 'number' ||
+      !Number.isInteger(data.rating) ||
+      data.rating < 1 ||
+      data.rating > 5
     ) {
       throw new BadRequestException(
-        "Vous ne pouvez évaluer qu'un échange validé par QR",
+        'La note doit être un entier compris entre 1 et 5',
       );
     }
 
-    const isParticipant =
-      meeting.initiator?.id === reviewerId ||
-      meeting.responder?.id === reviewerId;
-    if (!isParticipant) {
-      throw new ForbiddenException("Vous n'avez pas participé à cet échange");
-    }
+    const runCreate = async (
+      rRepo: Repository<Review>,
+      mRepo: Repository<Meeting>,
+    ) => {
+      const meeting = await mRepo.findOne({
+        where: { id: meetingId },
+        relations: { initiator: true, responder: true },
+      });
 
-    const revieweeId =
-      meeting.initiator.id === reviewerId
-        ? meeting.responder.id
-        : meeting.initiator.id;
+      if (!meeting) throw new NotFoundException('Rendez-vous introuvable');
+      if (
+        meeting.status !== MeetingStatus.VALIDATED &&
+        meeting.status !== MeetingStatus.COMPLETED
+      ) {
+        throw new BadRequestException(
+          "Vous ne pouvez évaluer qu'un échange validé par QR",
+        );
+      }
 
-    const existing = await this.reviewRepo.findOne({
-      where: {
-        meeting: { id: meetingId },
-        reviewer: { id: reviewerId },
-      },
-    });
-    if (existing) {
-      throw new BadRequestException('Vous avez déjà évalué cet échange');
-    }
+      const isParticipant =
+        meeting.initiator?.id === reviewerId ||
+        meeting.responder?.id === reviewerId;
+      if (!isParticipant) {
+        throw new ForbiddenException("Vous n'avez pas participé à cet échange");
+      }
 
-    if (!data.rating || data.rating < 1 || data.rating > 5) {
-      throw new BadRequestException('La note doit être comprise entre 1 et 5');
-    }
+      const revieweeId =
+        meeting.initiator.id === reviewerId
+          ? meeting.responder.id
+          : meeting.initiator.id;
 
-    // Check if the partner already submitted their review
-    const partnerReview = await this.reviewRepo.findOne({
-      where: {
-        meeting: { id: meetingId },
-        reviewer: { id: revieweeId },
-      },
-    });
+      const existing = await rRepo.findOne({
+        where: {
+          meeting: { id: meetingId },
+          reviewer: { id: reviewerId },
+        },
+      });
+      if (existing) {
+        throw new BadRequestException('Vous avez déjà évalué cet échange');
+      }
 
-    const bothDone = !!partnerReview;
+      const partnerReview = await rRepo.findOne({
+        where: {
+          meeting: { id: meetingId },
+          reviewer: { id: revieweeId },
+        },
+      });
 
-    const review = this.reviewRepo.create({
-      meeting: { id: meetingId } as any,
-      reviewer: { id: reviewerId } as any,
-      reviewee: { id: revieweeId } as any,
-      rating: data.rating,
-      comment: data.comment?.trim() || '',
-      tags: Array.isArray(data.tags) ? data.tags : [],
-      isRevealed: bothDone,
-    });
+      const bothDone = !!partnerReview;
 
-    const saved = await this.reviewRepo.save(review);
+      const review = rRepo.create({
+        meeting: { id: meetingId } as any,
+        reviewer: { id: reviewerId } as any,
+        reviewee: { id: revieweeId } as any,
+        rating: data.rating,
+        comment: data.comment?.trim() || '',
+        tags: Array.isArray(data.tags) ? data.tags : [],
+        isRevealed: bothDone,
+      });
 
-    if (bothDone && partnerReview) {
-      partnerReview.isRevealed = true;
-      await this.reviewRepo.save(partnerReview);
+      const saved = await rRepo.save(review);
 
-      meeting.status = MeetingStatus.COMPLETED;
-      await this.meetingRepo.save(meeting);
+      if (bothDone && partnerReview) {
+        partnerReview.isRevealed = true;
+        await rRepo.save(partnerReview);
 
+        meeting.status = MeetingStatus.COMPLETED;
+        await mRepo.save(meeting);
+      }
+
+      return { saved, bothDone, revieweeId };
+    };
+
+    const { saved, bothDone, revieweeId } =
+      typeof this.dataSource?.transaction === 'function'
+        ? await this.dataSource.transaction(async (manager) => {
+            await manager
+              .createQueryBuilder(Meeting, 'm')
+              .setLock('pessimistic_write')
+              .where('m.id = :id', { id: meetingId })
+              .getOne();
+            return runCreate(
+              manager.getRepository(Review),
+              manager.getRepository(Meeting),
+            );
+          })
+        : await runCreate(this.reviewRepo, this.meetingRepo);
+
+    if (bothDone) {
       for (const uid of [reviewerId, revieweeId]) {
         this.notificationsService
           .notifyUser(
@@ -151,17 +182,25 @@ export class ReviewsService implements OnModuleInit {
       order: { createdAt: 'DESC' },
     });
     const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-    return all.filter(
-      (r) => r.isRevealed || new Date(r.createdAt).getTime() <= sevenDaysAgo,
-    );
+    return all
+      .filter(
+        (r) => r.isRevealed || new Date(r.createdAt).getTime() <= sevenDaysAgo,
+      )
+      .map((r) => sanitizeReviewForPublic(r));
   }
 
   async getReviewsGivenByUser(userId: string): Promise<Review[]> {
-    return this.reviewRepo.find({
+    const all = await this.reviewRepo.find({
       where: { reviewer: { id: userId } },
       relations: { reviewee: true, meeting: true },
       order: { createdAt: 'DESC' },
     });
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    return all
+      .filter(
+        (r) => r.isRevealed || new Date(r.createdAt).getTime() <= sevenDaysAgo,
+      )
+      .map((r) => sanitizeReviewForPublic(r));
   }
 
   /**
@@ -185,7 +224,9 @@ export class ReviewsService implements OnModuleInit {
           { responder: { id: userId }, status: MeetingStatus.COMPLETED },
         ],
       }),
-      this.userRepo.findOne({ where: { id: userId } }),
+      typeof this.userRepo?.findOne === 'function'
+        ? this.userRepo.findOne({ where: { id: userId } })
+        : Promise.resolve(null),
     ]);
 
     const averageRating =
@@ -214,12 +255,13 @@ export class ReviewsService implements OnModuleInit {
     meetingId: string,
     reviewerId: string,
   ): Promise<Review | null> {
-    return this.reviewRepo.findOne({
+    const review = await this.reviewRepo.findOne({
       where: {
         meeting: { id: meetingId },
         reviewer: { id: reviewerId },
       },
       relations: { reviewer: true, reviewee: true, meeting: true },
     });
+    return review ? sanitizeReviewForPublic(review) : null;
   }
 }

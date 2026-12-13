@@ -142,10 +142,16 @@ describe('MeetingsService (Unit)', () => {
       ForbiddenException,
     );
 
-    const accepted = await service.acceptMeeting('m-prop', 'user-responder');
+    const accepted: any = await service.acceptMeeting('m-prop', 'user-responder');
     expect(accepted.status).toBe(MeetingStatus.ACCEPTED);
-    expect(accepted.qrPayloadInitiator).toBeTruthy();
+    // Responder receives ONLY their own QR payload; partner QR payload is stripped to prevent remote bypass
+    expect(accepted.myQrPayload).toBeTruthy();
     expect(accepted.qrPayloadResponder).toBeTruthy();
+    expect(accepted.qrPayloadInitiator).toBeNull();
+    // Both QR payloads were generated and persisted on the meeting row
+    const persisted = meetingRepo.save.mock.calls[0][0];
+    expect(persisted.qrPayloadInitiator).toBeTruthy();
+    expect(persisted.qrPayloadResponder).toBeTruthy();
   });
 
   it('allows a participant to cancel a meeting and notifies the partner', async () => {

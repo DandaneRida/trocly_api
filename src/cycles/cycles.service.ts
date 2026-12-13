@@ -13,6 +13,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import * as crypto from 'crypto';
 import { CycleOffer } from './cycle-offer.entity';
+import { getQrSecret, safeEqual } from '../common/security.util';
 import { Listing, ListingStatus } from '../listings/listing.entity';
 import { User } from '../users/user.entity';
 import { Wishlist } from '../wishlists/wishlist.entity';
@@ -90,6 +91,15 @@ export interface DetectedCycleDto {
   stepC: any;
 }
 
+/**
+ * Discovers and orchestrates 3-way barter cycles (`A -> B -> C -> A`) using a directed
+ * wishlist/listing compatibility graph and barycentric Moroccan Safe Zone hub selection.
+ *
+ * Security Invariants:
+ * - Directed cycles are deduplicated via rotation-invariant canonical keys (`buildCanonicalCycleKey`).
+ * - Completion requires cryptographic HMAC-SHA256 QR verification from all 3 distinct participants;
+ *   unilateral completion is explicitly forbidden.
+ */
 @Injectable()
 export class CyclesService implements OnModuleInit {
   private readonly logger = new Logger(CyclesService.name);
@@ -505,6 +515,15 @@ export class CyclesService implements OnModuleInit {
       },
     });
     if (!c) throw new NotFoundException('Échange circulaire introuvable.');
+    if (
+      c.userA?.id !== userId &&
+      c.userB?.id !== userId &&
+      c.userC?.id !== userId
+    ) {
+      throw new ForbiddenException(
+        'Vous ne participez pas à cet échange circulaire.',
+      );
+    }
     return this.serializeCycle(c, userId);
   }
 
@@ -655,6 +674,9 @@ export class CyclesService implements OnModuleInit {
     if (c.status === 'rejected') {
       throw new BadRequestException('Ce cycle a déjà été refusé.');
     }
+    if (c.status === 'completed') {
+      throw new BadRequestException('Ce cycle est déjà terminé.');
+    }
 
     let actorName = 'Membre';
     if (c.userA?.id === userId) {
@@ -702,6 +724,11 @@ export class CyclesService implements OnModuleInit {
       },
     });
     if (!c) throw new NotFoundException('Cycle introuvable.');
+    if (c.status === 'completed') {
+      throw new BadRequestException(
+        'Impossible de refuser un cycle déjà terminé.',
+      );
+    }
     if (
       c.userA?.id !== userId &&
       c.userB?.id !== userId &&
@@ -795,7 +822,20 @@ export class CyclesService implements OnModuleInit {
     }
     if (c.status !== 'accepted') {
       throw new BadRequestException(
-        'Les 3 participants doivent d\'abord accepter le cycle avant de le clôturer.',
+        "Les 3 participants doivent d'abord accepter le cycle avant de le clôturer.",
+      );
+    }
+
+    // Prevent unilateral completion: all 3 QR legs must be scanned by 3 distinct participants
+    const qrScans = (c.suggestedMeetingPoint as any)?.qrScans || {};
+    const scanners = new Set(
+      ['A', 'B', 'C']
+        .map((k) => qrScans[k]?.scannedBy)
+        .filter((s): s is string => Boolean(s)),
+    );
+    if (!qrScans.A || !qrScans.B || !qrScans.C || scanners.size < 3) {
+      throw new BadRequestException(
+        'Validation impossible sans les 3 scans QR mutuels des 3 participants.',
       );
     }
 
@@ -821,13 +861,13 @@ export class CyclesService implements OnModuleInit {
   }
 
   private signCycleQrPayload(cycleId: string, slot: 'A' | 'B' | 'C', ownerId: string): string {
-    const secret = process.env.QR_SECRET || 'trocly-qr-secret-dev';
+    const secret = getQrSecret();
     const raw = `${cycleId}:${slot}:${ownerId}`;
     const sig = crypto
       .createHmac('sha256', secret)
       .update(raw)
       .digest('hex')
-      .slice(0, 20);
+      .slice(0, 32);
     return `TROCLY3:${raw}:${sig}`;
   }
 
@@ -935,7 +975,7 @@ export class CyclesService implements OnModuleInit {
     }
     const slot = slotRaw as 'A' | 'B' | 'C';
     const expected = this.signCycleQrPayload(cycleId, slot, ownerId);
-    if (expected !== payload) {
+    if (!safeEqual(expected, payload)) {
       throw new BadRequestException('Signature QR invalide ou falsifiée.');
     }
     if (ownerId === scannerId) {
@@ -981,7 +1021,15 @@ export class CyclesService implements OnModuleInit {
     };
     c.suggestedMeetingPoint = { ...baseHub, qrScans };
 
-    const allThreeScanned = Boolean(qrScans.A && qrScans.B && qrScans.C);
+    // Require all 3 legs scanned AND all 3 distinct participants to have scanned (prevents 2-party collusion)
+    const distinctScanners = new Set(
+      ['A', 'B', 'C']
+        .map((k) => qrScans[k]?.scannedBy)
+        .filter((s): s is string => Boolean(s)),
+    );
+    const allThreeScanned = Boolean(
+      qrScans.A && qrScans.B && qrScans.C && distinctScanners.size >= 3,
+    );
     if (allThreeScanned && c.status !== 'completed') {
       c.status = 'completed';
       for (const lid of [c.listingA?.id, c.listingB?.id, c.listingC?.id]) {

@@ -454,11 +454,35 @@ export class OptimalMeetingService {
           ? offer.responder
           : offer.initiator;
     } else if (params.partnerId) {
-      userB = await this.userRepo.findOne({
-        where: { id: params.partnerId },
-        relations: { city: true },
+      // Prevent IDOR: only disclose a partner's city/location if an offer exists between the two users
+      const sharedOffer = await this.offerRepo.findOne({
+        where: [
+          {
+            initiator: { id: params.requesterId },
+            responder: { id: params.partnerId },
+          },
+          {
+            initiator: { id: params.partnerId },
+            responder: { id: params.requesterId },
+          },
+        ],
+        relations: { initiator: { city: true }, responder: { city: true } },
       });
+      if (!sharedOffer) {
+        throw new ForbiddenException(
+          'Aucune offre active trouvée avec cet utilisateur.',
+        );
+      }
+      userB =
+        sharedOffer.initiator?.id === params.partnerId
+          ? sharedOffer.initiator
+          : sharedOffer.responder;
     }
+
+    const isValidLat = (v?: number) =>
+      v !== undefined && !Number.isNaN(v) && Number.isFinite(v) && v >= -90 && v <= 90;
+    const isValidLng = (v?: number) =>
+      v !== undefined && !Number.isNaN(v) && Number.isFinite(v) && v >= -180 && v <= 180;
 
     const cityA = userA?.city?.name || 'Meknès';
     const cityB = userB?.city?.name || cityA;
@@ -469,24 +493,24 @@ export class OptimalMeetingService {
     // Slight deterministic offset when both users are in the same city without GPS so midpoint picks central plaza
     const sameCityNoGps =
       cityA.toLowerCase() === cityB.toLowerCase() &&
-      params.latA === undefined &&
-      params.latB === undefined;
+      !isValidLat(params.latA) &&
+      !isValidLat(params.latB);
 
     const coordsA: Coordinates = {
-      lat: params.latA !== undefined && !Number.isNaN(params.latA)
-        ? params.latA
+      lat: isValidLat(params.latA)
+        ? params.latA!
         : baseCoordsA.lat + (sameCityNoGps ? 0.012 : 0),
-      lng: params.lngA !== undefined && !Number.isNaN(params.lngA)
-        ? params.lngA
+      lng: isValidLng(params.lngA)
+        ? params.lngA!
         : baseCoordsA.lng - (sameCityNoGps ? 0.015 : 0),
     };
 
     const coordsB: Coordinates = {
-      lat: params.latB !== undefined && !Number.isNaN(params.latB)
-        ? params.latB
+      lat: isValidLat(params.latB)
+        ? params.latB!
         : baseCoordsB.lat - (sameCityNoGps ? 0.012 : 0),
-      lng: params.lngB !== undefined && !Number.isNaN(params.lngB)
-        ? params.lngB
+      lng: isValidLng(params.lngB)
+        ? params.lngB!
         : baseCoordsB.lng + (sameCityNoGps ? 0.015 : 0),
     };
 

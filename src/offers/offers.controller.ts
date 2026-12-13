@@ -50,8 +50,15 @@ export class OffersController {
   }
 
   @Get(':id')
-  async getOffer(@Param('id', ParseUUIDPipe) offerId: string) {
-    return this.offersService.getOfferById(offerId);
+  async getOffer(
+    @Param('id', ParseUUIDPipe) offerId: string,
+    @Request() req: any,
+  ) {
+    return this.offersService.getOfferForUser(
+      offerId,
+      req.user.sub,
+      req.user.role,
+    );
   }
 
   @Patch(':id/accept')
@@ -62,6 +69,11 @@ export class OffersController {
   @Patch(':id/reject')
   async rejectOffer(@Param('id', ParseUUIDPipe) offerId: string, @Request() req: any) {
     return this.offersService.rejectOffer(offerId, req.user.sub);
+  }
+
+  @Patch(':id/cancel')
+  async cancelOffer(@Param('id', ParseUUIDPipe) offerId: string, @Request() req: any) {
+    return this.offersService.cancelOffer(offerId, req.user.sub);
   }
 
   @Post(':id/counter')

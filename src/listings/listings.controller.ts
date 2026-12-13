@@ -14,16 +14,18 @@ import {
 } from '@nestjs/common';
 import { ListingsService } from './listings.service';
 import { ListingStatus } from './listing.entity';
-import { CreateListingDto, UpdateListingDto } from './dto/listing.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 import { ContentModerationService } from '../common/content-moderation.service';
+import { RateLimit } from '../common/guards/rate-limit.guard';
+import { CreateListingDto, UpdateListingDto } from '../common/dto/api.dto';
 
 @Controller('listings')
 export class ListingsController {
   constructor(
     private listingsService: ListingsService,
     private moderationService: ContentModerationService,
-  ) {}
+  ) { }
 
   /**
    * Feature 1 - Live LLM Content & Image Moderation preview endpoint
@@ -33,6 +35,8 @@ export class ListingsController {
    * AI Text Assistant — POST /listings/ai-suggest { title, category? }
    * Suggests category, condition, bilingual description (FR/AR) & 3 barter wish ideas (zero prices).
    */
+  @UseGuards(JwtAuthGuard)
+  @RateLimit(15, 60_000)
   @Post('ai-suggest')
   async aiSuggest(@Body() body: { title?: string; category?: string }) {
     if (!body?.title || body.title.trim().length < 2) {
@@ -44,10 +48,15 @@ export class ListingsController {
   /**
    * AI Photo Autofill — POST /listings/ai-autofill { imageBase64, mimeType }
    */
+  @UseGuards(JwtAuthGuard)
+  @RateLimit(10, 60_000)
   @Post('ai-autofill')
   async aiAutofill(@Body() body: { imageBase64?: string; mimeType?: string }) {
     if (!body?.imageBase64) {
       throw new BadRequestException('imageBase64 requis');
+    }
+    if (body.imageBase64.length > 8 * 1024 * 1024) {
+      throw new BadRequestException('Image trop volumineuse.');
     }
     const buf = Buffer.from(body.imageBase64, 'base64');
     return this.moderationService.analyzeListingPhoto(
@@ -56,6 +65,8 @@ export class ListingsController {
     );
   }
 
+  @UseGuards(JwtAuthGuard)
+  @RateLimit(15, 60_000)
   @Post('moderate-preview')
   async moderatePreview(
     @Body()
@@ -97,8 +108,10 @@ export class ListingsController {
    * A1 - Get listings (guest or authenticated)
    * GET /listings?cityId=1&category=Electronics&minValue=100&maxValue=5000&page=1&limit=20
    */
+  @UseGuards(OptionalJwtAuthGuard)
   @Get()
   async getListings(
+    @Request() req?: any,
     @Query('cityId') cityId?: string,
     @Query('category') category?: string,
     @Query('condition') condition?: string,
@@ -108,19 +121,26 @@ export class ListingsController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
+    const parsedPage = Math.max(1, parseInt(page || '1', 10) || 1);
+    const parsedLimit = Math.min(100, Math.max(1, parseInt(limit || '20', 10) || 20));
+    const parsedCityId = cityId ? parseInt(cityId, 10) : undefined;
+    const parsedMin = minValue !== undefined ? parseFloat(minValue) : undefined;
+    const parsedMax = maxValue !== undefined ? parseFloat(maxValue) : undefined;
+
     const filters = {
-      cityId: cityId ? parseInt(cityId) : undefined,
+      cityId: parsedCityId && !Number.isNaN(parsedCityId) ? parsedCityId : undefined,
       category,
       condition,
-      minValue: minValue ? parseFloat(minValue) : undefined,
-      maxValue: maxValue ? parseFloat(maxValue) : undefined,
+      minValue: parsedMin !== undefined && !Number.isNaN(parsedMin) ? parsedMin : undefined,
+      maxValue: parsedMax !== undefined && !Number.isNaN(parsedMax) ? parsedMax : undefined,
       search,
       status: ListingStatus.ACTIVE,
+      viewerId: req?.user?.sub,
     };
 
     const pagination = {
-      page: page ? parseInt(page) : 1,
-      limit: limit ? parseInt(limit) : 20,
+      page: parsedPage,
+      limit: parsedLimit,
     };
 
     return this.listingsService.getListings(filters, pagination);
@@ -195,12 +215,20 @@ export class ListingsController {
   }
 
   /**
-   * Get single listing details
+   * Get single listing details (non-active listings restricted to owner or admin)
    * GET /listings/:id
    */
+  @UseGuards(OptionalJwtAuthGuard)
   @Get(':id')
-  async getListingDetail(@Param('id', ParseUUIDPipe) listingId: string) {
-    return this.listingsService.getListingById(listingId);
+  async getListingDetail(
+    @Param('id', ParseUUIDPipe) listingId: string,
+    @Request() req?: any,
+  ) {
+    return this.listingsService.getListingById(
+      listingId,
+      req?.user?.sub,
+      req?.user?.role,
+    );
   }
 
   /**
@@ -211,16 +239,16 @@ export class ListingsController {
    */
   @UseGuards(JwtAuthGuard)
   @Post()
-  async createListing(
-    @Request() req: any,
-    @Body() body: CreateListingDto,
-  ) {
+  async createListing(@Request() req: any, @Body() body: CreateListingDto) {
     const userId = req.user?.sub;
     if (!userId) {
       throw new BadRequestException('User identification missing from token');
     }
 
-    return this.listingsService.createListing(userId, body);
+    return this.listingsService.createListing(userId, {
+      ...body,
+      estimatedValue: body.estimatedValue ?? 0,
+    });
   }
 
   /**

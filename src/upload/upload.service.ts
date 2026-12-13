@@ -1,8 +1,14 @@
-import { Injectable, BadRequestException, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  ForbiddenException,
+  Logger,
+} from '@nestjs/common';
 import * as crypto from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import * as fs from 'fs';
 import * as path from 'path';
+import { resolveSafePathUnder } from '../common/security.util';
 
 @Injectable()
 export class UploadService {
@@ -40,6 +46,13 @@ export class UploadService {
     return null;
   }
 
+  private sanitizeSegment(value: string, fallback = 'unknown'): string {
+    const clean = String(value || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '');
+    return clean || fallback;
+  }
+
   /**
    * Compress image to WebP (70-85% smaller) via Sharp, then upload to Cloudinary
    * (if configured) or store locally under /uploads/products/
@@ -57,6 +70,11 @@ export class UploadService {
       throw new BadRequestException('Image size must be under 10MB');
     }
 
+    const safeUserId = this.sanitizeSegment(userId, 'user');
+    const safeListingId = listingId
+      ? this.sanitizeSegment(listingId, 'temp')
+      : 'temp';
+
     try {
       const { default: sharp } = await import('sharp');
       const optimized = await sharp(file.buffer)
@@ -72,7 +90,7 @@ export class UploadService {
       if (cloudinary) {
         try {
           const timestamp = Math.floor(Date.now() / 1000).toString();
-          const folder = `trocly/${userId}`;
+          const folder = `trocly/${safeUserId}`;
           const toSign = `folder=${folder}&timestamp=${timestamp}${cloudinary.apiSecret}`;
           const signature = crypto
             .createHash('sha1')
@@ -113,15 +131,13 @@ export class UploadService {
 
       const timestamp = Date.now();
       const uniqueName = `${timestamp}-${uuidv4()}.webp`;
-      const relativePath = `${userId}/${listingId || 'temp'}`;
-      const fullDir = path.join(this.uploadDir, relativePath);
+      const relativePath = `${safeUserId}/${safeListingId}`;
+      const fullDir = resolveSafePathUnder(this.uploadDir, relativePath);
 
-      if (!fs.existsSync(fullDir)) {
-        fs.mkdirSync(fullDir, { recursive: true });
-      }
+      await fs.promises.mkdir(fullDir, { recursive: true });
 
-      const filePath = path.join(fullDir, uniqueName);
-      fs.writeFileSync(filePath, optimized);
+      const filePath = resolveSafePathUnder(this.uploadDir, `${relativePath}/${uniqueName}`);
+      await fs.promises.writeFile(filePath, optimized);
 
       const relativeFilePath = `${relativePath}/${uniqueName}`;
       const url = `/uploads/products/${relativeFilePath}`;
@@ -155,38 +171,71 @@ export class UploadService {
     };
   }
 
-  async deleteImage(filepath: string): Promise<{ message: string }> {
-    try {
-      const fullPath = path.join(this.uploadDir, filepath);
-      if (fs.existsSync(fullPath)) {
-        fs.unlinkSync(fullPath);
-        return { message: 'Image deleted successfully' };
+  async deleteImage(
+    filepath: string,
+    requesterId?: string,
+    isAdmin = false,
+  ): Promise<{ message: string }> {
+    const fullPath = resolveSafePathUnder(this.uploadDir, filepath);
+    if (!isAdmin) {
+      if (!requesterId) {
+        throw new ForbiddenException('Authentification requise.');
       }
-      return { message: 'Image not found' };
-    } catch (error) {
+      const safeUserId = this.sanitizeSegment(requesterId, '');
+      const ownerPrefix = path.resolve(this.uploadDir, safeUserId) + path.sep;
+      if (!safeUserId || !fullPath.startsWith(ownerPrefix)) {
+        throw new ForbiddenException(
+          'Vous ne pouvez supprimer que vos propres images.',
+        );
+      }
+    }
+
+    try {
+      await fs.promises.unlink(fullPath);
+      return { message: 'Image deleted successfully' };
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') {
+        return { message: 'Image not found' };
+      }
       throw new BadRequestException(
-        `Failed to delete image: ${(error as any).message || error}`,
+        `Failed to delete image: ${error?.message || error}`,
       );
     }
   }
 
-  async deleteListingImages(listingId: string): Promise<{ message: string }> {
+  async deleteListingImages(
+    listingId: string,
+    requesterId?: string,
+  ): Promise<{ message: string }> {
+    if (!requesterId) {
+      throw new ForbiddenException('Authentification requise.');
+    }
+    const safeUserId = this.sanitizeSegment(requesterId, '');
+    const safeListingId = this.sanitizeSegment(listingId, '');
+    if (!safeUserId || !safeListingId) {
+      throw new BadRequestException('Identifiants invalides.');
+    }
+
+    const dir = resolveSafePathUnder(
+      this.uploadDir,
+      `${safeUserId}/${safeListingId}`,
+    );
+
     try {
-      const listingDir = path.join(this.uploadDir, `*/${listingId}`);
-      const dir = path.dirname(listingDir);
-      if (fs.existsSync(dir)) {
-        const files = fs.readdirSync(dir);
-        for (const file of files) {
-          const filePath = path.join(dir, file);
-          if (fs.statSync(filePath).isFile()) {
-            fs.unlinkSync(filePath);
-          }
+      const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isFile()) {
+          const target = resolveSafePathUnder(dir, entry.name);
+          await fs.promises.unlink(target).catch(() => {});
         }
       }
       return { message: 'All listing images deleted successfully' };
-    } catch (error) {
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') {
+        return { message: 'All listing images deleted successfully' };
+      }
       throw new BadRequestException(
-        `Failed to delete listing images: ${(error as any).message || error}`,
+        `Failed to delete listing images: ${error?.message || error}`,
       );
     }
   }

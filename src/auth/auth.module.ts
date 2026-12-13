@@ -11,6 +11,7 @@ import { UsersModule } from '../users/users.module';
 import { RefreshToken } from './refresh-token.entity';
 import { JwtStrategy } from './jwt.strategy';
 import { JwtAuthGuard } from './jwt-auth.guard';
+import { getJwtSecret } from '../common/security.util';
 
 const cacheLogger = new Logger('CacheConfig');
 
@@ -48,10 +49,7 @@ const cacheLogger = new Logger('CacheConfig');
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
-        secret:
-          config.get<string>('JWT_SECRET') ||
-          process.env.JWT_SECRET ||
-          'secret-temporaire-dev',
+        secret: config.get<string>('JWT_SECRET')?.trim() || getJwtSecret(),
       }),
     }),
   ],

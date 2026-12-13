@@ -13,6 +13,12 @@ import { JwtService } from '@nestjs/jwt';
 import { AuthService } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { RateLimit } from '../common/guards/rate-limit.guard';
+import {
+  GoogleLoginDto,
+  LoginDto,
+  RegisterDto,
+  ResetPasswordDto,
+} from '../common/dto/api.dto';
 
 @Controller('auth')
 export class AuthController {
@@ -26,16 +32,7 @@ export class AuthController {
    */
   @Post('register')
   @RateLimit(8, 60_000)
-  async register(
-    @Body()
-    body: {
-      email: string;
-      password: string;
-      displayName: string;
-      phoneNumber: string;
-      cityId?: number;
-    },
-  ) {
+  async register(@Body() body: RegisterDto) {
     return this.authService.register(body);
   }
 
@@ -44,7 +41,7 @@ export class AuthController {
    */
   @Post('login')
   @RateLimit(15, 60_000)
-  async login(@Body() body: { email: string; password: string }) {
+  async login(@Body() body: LoginDto) {
     return this.authService.loginWithEmail(body?.email, body?.password);
   }
 
@@ -53,17 +50,7 @@ export class AuthController {
    */
   @Post('google')
   @RateLimit(15, 60_000)
-  async googleSignIn(
-    @Body()
-    body: {
-      idToken?: string;
-      accessToken?: string;
-      email?: string;
-      displayName?: string;
-      photoUrl?: string;
-      cityId?: number;
-    },
-  ) {
+  async googleSignIn(@Body() body: GoogleLoginDto) {
     return this.authService.loginWithGoogle(body || {});
   }
 
@@ -81,9 +68,7 @@ export class AuthController {
    */
   @Post('reset-password')
   @RateLimit(10, 60_000)
-  async resetPassword(
-    @Body() body: { email: string; code: string; newPassword: string },
-  ) {
+  async resetPassword(@Body() body: ResetPasswordDto) {
     return this.authService.resetPassword(
       body?.email,
       body?.code,

@@ -4,11 +4,13 @@ dotenv.config();
 import { DataSource } from 'typeorm';
 import { ProductionIndexesAndSchema1795620000000 } from './migrations/1795620000000-ProductionIndexesAndSchema';
 import { AlignReportsSchema1795620000001 } from './migrations/1795620000001-AlignReportsSchema';
+import { SecurityPerformanceAndIndexes1795620000002 } from './migrations/1795620000002-SecurityPerformanceAndIndexes';
 import { buildMigrationDataSourceOptions } from './typeorm-config';
 
 const migrationsList = [
   ProductionIndexesAndSchema1795620000000,
   AlignReportsSchema1795620000001,
+  SecurityPerformanceAndIndexes1795620000002,
 ];
 
 const ds = new DataSource(buildMigrationDataSourceOptions(migrationsList));

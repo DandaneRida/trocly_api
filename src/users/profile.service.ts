@@ -15,17 +15,7 @@ import { Meeting, MeetingStatus } from '../meetings/meeting.entity';
 import { City } from '../cities/city.entity';
 import { sanitizeUser } from '../auth/auth.service';
 import { calculateTrustScore } from './trust-score';
-
-// Estimated environmental savings per reused item (kg CO2 avoided / kg waste avoided)
-const ECO_FACTORS: Record<string, { co2: number; waste: number }> = {
-  vêtements: { co2: 8, waste: 0.6 },
-  électronique: { co2: 40, waste: 1.5 },
-  maison: { co2: 15, waste: 4 },
-  véhicules: { co2: 120, waste: 15 },
-  sport: { co2: 12, waste: 2 },
-  livres: { co2: 2, waste: 0.5 },
-  bricolage: { co2: 10, waste: 3 },
-};
+import { getEcoFactor } from '../common/trust-score.util';
 
 @Injectable()
 export class ProfileService implements OnModuleInit {
@@ -105,7 +95,16 @@ export class ProfileService implements OnModuleInit {
       user.city = city;
     }
     if (body.photo !== undefined) {
-      user.photo = body.photo.trim();
+      const cleanPhoto = body.photo.trim();
+      if (
+        cleanPhoto &&
+        !cleanPhoto.startsWith('/uploads/') &&
+        !cleanPhoto.startsWith('https://') &&
+        !cleanPhoto.startsWith('http://')
+      ) {
+        throw new BadRequestException("URL de photo de profil invalide.");
+      }
+      user.photo = cleanPhoto;
     }
     if (
       body.whatsappNumber !== undefined &&
@@ -120,8 +119,11 @@ export class ProfileService implements OnModuleInit {
           'Ce numéro WhatsApp est déjà associé à un autre compte.',
         );
       }
-      user.whatsappNumber = normalized;
-      user.whatsappVerified = true;
+      if (user.whatsappNumber !== normalized) {
+        user.whatsappNumber = normalized;
+        // Require fresh OTP verification whenever phone number changes
+        user.whatsappVerified = false;
+      }
     }
 
     const saved = await this.userRepo.save(user);
@@ -202,10 +204,7 @@ export class ProfileService implements OnModuleInit {
     let co2 = 0;
     let waste = 0;
     for (const l of exchanged) {
-      const f = ECO_FACTORS[(l.category || '').toLowerCase()] || {
-        co2: 10,
-        waste: 2,
-      };
+      const f = getEcoFactor(l.category);
       co2 += f.co2;
       waste += f.waste;
     }

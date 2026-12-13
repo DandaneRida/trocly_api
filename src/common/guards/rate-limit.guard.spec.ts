@@ -3,7 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { RateLimitGuard } from './rate-limit.guard';
 
 describe('RateLimitGuard (Unit)', () => {
-  it('allows requests within limit and blocks excess with 429 Too Many Requests', () => {
+  it('allows requests within limit and blocks excess with 429 Too Many Requests', async () => {
     const reflector = {
       getAllAndOverride: () => ({ limit: 3, ttlMs: 60_000 }),
     } as unknown as Reflector;
@@ -23,12 +23,12 @@ describe('RateLimitGuard (Unit)', () => {
         }),
       }) as any;
 
-    expect(guard.canActivate(makeCtx())).toBe(true);
-    expect(guard.canActivate(makeCtx())).toBe(true);
-    expect(guard.canActivate(makeCtx())).toBe(true);
+    await expect(guard.canActivate(makeCtx())).resolves.toBe(true);
+    await expect(guard.canActivate(makeCtx())).resolves.toBe(true);
+    await expect(guard.canActivate(makeCtx())).resolves.toBe(true);
 
     try {
-      guard.canActivate(makeCtx());
+      await guard.canActivate(makeCtx());
       fail('Expected 429 HttpException');
     } catch (e: any) {
       expect(e).toBeInstanceOf(HttpException);

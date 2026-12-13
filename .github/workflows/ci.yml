@@ -36,7 +36,10 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+
+      - name: Lint (oxlint)
+        run: npm run lint
 
       - name: Build NestJS application
         run: npm run build
@@ -44,5 +47,15 @@ jobs:
       - name: Run Unit Tests
         env:
           NODE_OPTIONS: --experimental-vm-modules
-          JWT_SECRET: ci-jwt-secret
+          JWT_SECRET: ci-jwt-secret-minimum-32-characters-long
+          QR_SECRET: ci-qr-secret-minimum-32-characters-long
         run: npx jest --runInBand
+
+      - name: Verify SQL Migrations against PostgreSQL 16
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_USERNAME: troc
+          DB_PASSWORD: troc
+          DB_NAME: trocly_db
+        run: npm run migration:run

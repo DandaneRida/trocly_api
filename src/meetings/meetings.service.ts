@@ -20,12 +20,26 @@ import { Listing } from '../listings/listing.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
 import { ChatGateway } from '../messages/chat.gateway';
+import {
+  getQrSecret,
+  safeEqual,
+  sanitizeMeetingForUser,
+} from '../common/security.util';
 
+/**
+ * Coordinates physical Safe Zone handover meetings and the HMAC-SHA256 double-scan QR handshake.
+ *
+ * Security & Concurrency Invariants:
+ * - Each participant receives only their own signed QR payload (`myQrPayload`); partner payloads
+ *   are masked server-side to prevent remote self-validation.
+ * - `scanQRCode` validates signatures in constant time (`safeEqual`) inside a `pessimistic_write`
+ *   transaction, transitioning listings to `EXCHANGED` and cancelling competing offers/meetings.
+ * - A scheduled cron job expires overdue meetings after their 2-hour grace window.
+ */
 @Injectable()
 export class MeetingsService implements OnModuleInit {
   private readonly logger = new Logger(MeetingsService.name);
-  private readonly QR_SECRET =
-    process.env.QR_SECRET || process.env.JWT_SECRET || 'trocly-qr-secret-dev';
+  private readonly QR_SECRET = getQrSecret();
 
   constructor(
     @InjectRepository(Meeting) private meetingRepo: Repository<Meeting>,
@@ -128,7 +142,7 @@ export class MeetingsService implements OnModuleInit {
         .update(`${meetingId}:${userId}:${expiresAtStr}`)
         .digest('hex');
 
-      if (signature !== expectedSignature) return null;
+      if (!safeEqual(signature, expectedSignature)) return null;
 
       const expiresAt = new Date(parseInt(expiresAtStr, 10));
       if (Number.isNaN(expiresAt.getTime()) || expiresAt < new Date()) {
@@ -149,7 +163,7 @@ export class MeetingsService implements OnModuleInit {
     proposerId: string,
     proposedLocation: string,
     scheduledAt: Date,
-    explicitResponderId?: string,
+    _explicitResponderId?: string,
   ): Promise<Meeting> {
     if (!proposedLocation || !proposedLocation.trim()) {
       throw new BadRequestException('Le lieu de rendez-vous est obligatoire');
@@ -157,8 +171,18 @@ export class MeetingsService implements OnModuleInit {
     if (Number.isNaN(scheduledAt.getTime())) {
       throw new BadRequestException('Date ou créneau invalide');
     }
+    const nowMs = Date.now();
+    if (scheduledAt.getTime() < nowMs - 5 * 60 * 1000) {
+      throw new BadRequestException(
+        'Le créneau de rendez-vous ne peut pas être dans le passé',
+      );
+    }
+    if (scheduledAt.getTime() > nowMs + 90 * 24 * 60 * 60 * 1000) {
+      throw new BadRequestException(
+        'Le créneau de rendez-vous ne peut pas dépasser 90 jours',
+      );
+    }
 
-    let responderId = explicitResponderId;
     const offer = await this.offerRepo.findOne({
       where: { id: offerId },
       relations: {
@@ -168,41 +192,61 @@ export class MeetingsService implements OnModuleInit {
       },
     });
 
-    if (offer) {
-      const isParticipant =
-        offer.initiator?.id === proposerId || offer.responder?.id === proposerId;
-      if (!isParticipant) {
-        throw new ForbiddenException('Vous ne participez pas à cette offre');
-      }
-      const validItems = (offer.items || []).filter((i) => !!i.listing);
-      const hasInitiatorItem = validItems.some(
-        (i) => i.listing?.user?.id === offer.initiator?.id,
-      );
-      const hasResponderItem = validItems.some(
-        (i) => i.listing?.user?.id === offer.responder?.id,
-      );
-      if (validItems.length < 2 || !hasInitiatorItem || !hasResponderItem) {
-        offer.status = 'cancelled' as any;
-        await this.offerRepo.save(offer);
-        throw new BadRequestException(
-          'Impossible de planifier un rendez-vous : une annonce de cet échange a été supprimée',
-        );
-      }
-      if (offer.status !== 'accepted') {
-        throw new BadRequestException(
-          'L\'offre doit être acceptée avant de proposer un rendez-vous',
-        );
-      }
-      responderId =
-        offer.initiator?.id === proposerId
-          ? offer.responder?.id
-          : offer.initiator?.id;
+    if (!offer) {
+      throw new NotFoundException('Offre introuvable pour ce rendez-vous');
     }
+
+    const isParticipant =
+      offer.initiator?.id === proposerId || offer.responder?.id === proposerId;
+    if (!isParticipant) {
+      throw new ForbiddenException('Vous ne participez pas à cette offre');
+    }
+    const validItems = (offer.items || []).filter((i) => !!i.listing);
+    const hasInitiatorItem = validItems.some(
+      (i) => i.listing?.user?.id === offer.initiator?.id,
+    );
+    const hasResponderItem = validItems.some(
+      (i) => i.listing?.user?.id === offer.responder?.id,
+    );
+    if (validItems.length < 2 || !hasInitiatorItem || !hasResponderItem) {
+      offer.status = 'cancelled' as any;
+      await this.offerRepo.save(offer);
+      throw new BadRequestException(
+        'Impossible de planifier un rendez-vous : une annonce de cet échange a été supprimée',
+      );
+    }
+    if (offer.status !== 'accepted') {
+      throw new BadRequestException(
+        "L'offre doit être acceptée avant de proposer un rendez-vous",
+      );
+    }
+    const responderId =
+      offer.initiator?.id === proposerId
+        ? offer.responder?.id
+        : offer.initiator?.id;
 
     if (!responderId) {
       throw new BadRequestException(
         'Impossible de déterminer le partenaire pour ce rendez-vous',
       );
+    }
+
+    // Check user_blocks before scheduling meeting
+    if (this.dataSource && typeof this.dataSource.query === 'function') {
+      const blocked = await this.dataSource
+        .query(
+          `SELECT 1 FROM user_blocks
+           WHERE (blocker_id = $1 AND blocked_id = $2)
+              OR (blocker_id = $2 AND blocked_id = $1)
+           LIMIT 1`,
+          [proposerId, responderId],
+        )
+        .catch(() => []);
+      if (Array.isArray(blocked) && blocked.length > 0) {
+        throw new ForbiddenException(
+          'Impossible de planifier un rendez-vous : un blocage est actif entre ces comptes.',
+        );
+      }
     }
 
     // Enforce business rule: strictly 1 active meeting (proposed or accepted) per offer/chat
@@ -256,22 +300,23 @@ export class MeetingsService implements OnModuleInit {
       meeting: hydrated,
       participantIds: [proposerId, responderId],
     });
-    return hydrated;
+    return sanitizeMeetingForUser(hydrated, proposerId);
   }
 
   /**
-   * List meetings for authenticated user
+   * List meetings for authenticated user (sanitized with viewer's own QR only)
    */
   async getMyMeetings(userId: string): Promise<Meeting[]> {
-    return this.meetingRepo.find({
+    const meetings = await this.meetingRepo.find({
       where: [{ initiator: { id: userId } }, { responder: { id: userId } }],
       relations: { initiator: true, responder: true },
       order: { scheduledAt: 'DESC' },
     });
+    return meetings.map((m) => sanitizeMeetingForUser(m, userId));
   }
 
   /**
-   * List meetings for a specific offer
+   * List meetings for a specific offer (participant-only, sanitized with viewer's own QR only)
    */
   async getMeetingsByOffer(offerId: string, userId: string): Promise<Meeting[]> {
     const meetings = await this.meetingRepo.find({
@@ -279,9 +324,9 @@ export class MeetingsService implements OnModuleInit {
       relations: { initiator: true, responder: true },
       order: { createdAt: 'DESC' },
     });
-    return meetings.filter(
-      (m) => m.initiator?.id === userId || m.responder?.id === userId,
-    );
+    return meetings
+      .filter((m) => m.initiator?.id === userId || m.responder?.id === userId)
+      .map((m) => sanitizeMeetingForUser(m, userId));
   }
 
   /**
@@ -351,7 +396,7 @@ export class MeetingsService implements OnModuleInit {
       participantIds: [meeting.initiator?.id, meeting.responder?.id],
     });
 
-    return saved;
+    return sanitizeMeetingForUser(saved, userId);
   }
 
   /**
@@ -424,7 +469,7 @@ export class MeetingsService implements OnModuleInit {
       participantIds: [meeting.initiator?.id, meeting.responder?.id],
     });
 
-    return saved;
+    return sanitizeMeetingForUser(saved, userId);
   }
 
   /**
@@ -438,98 +483,163 @@ export class MeetingsService implements OnModuleInit {
       throw new BadRequestException('QR code invalide ou expiré');
     }
 
-    const meeting = await this.meetingRepo.findOne({
-      where: { id: decoded.meetingId },
-      relations: { initiator: true, responder: true },
-    });
-    if (!meeting) {
-      throw new NotFoundException('Rendez-vous introuvable');
-    }
-
-    const isInitiator = meeting.initiator?.id === scannedByUserId;
-    const isResponder = meeting.responder?.id === scannedByUserId;
-    if (!isInitiator && !isResponder) {
-      throw new ForbiddenException('Vous ne participez pas à ce rendez-vous');
-    }
-
-    if (decoded.userId === scannedByUserId) {
-      throw new BadRequestException(
-        'Vous ne pouvez pas scanner votre propre QR code',
-      );
-    }
-
-    const expectedPartnerId = isInitiator
-      ? meeting.responder?.id
-      : meeting.initiator?.id;
-    if (decoded.userId !== expectedPartnerId) {
-      throw new BadRequestException(
-        'Ce QR code ne correspond pas à votre partenaire',
-      );
-    }
-
-    if (meeting.expiresAt && new Date() > meeting.expiresAt) {
-      meeting.status = MeetingStatus.EXPIRED;
-      await this.meetingRepo.save(meeting);
-      throw new BadRequestException('Ce rendez-vous a expiré (> 2h)');
-    }
-
-    if (meeting.status !== MeetingStatus.ACCEPTED) {
-      throw new BadRequestException(
-        'Le rendez-vous doit être accepté avant de scanner',
-      );
-    }
-
-    const now = new Date();
-    if (isInitiator) {
-      meeting.initiatorScannedAt = now;
-    } else {
-      meeting.responderScannedAt = now;
-    }
-
-    // Complete validation only when BOTH participants have scanned each other
-    if (meeting.initiatorScannedAt && meeting.responderScannedAt) {
-      meeting.status = MeetingStatus.VALIDATED;
-      meeting.scannedAt = now;
-      meeting.scannedById = scannedByUserId;
-
-      // Mark all listings involved in the offer as exchanged
-      const offer = await this.offerRepo.findOne({
-        where: { id: meeting.offerId },
-        relations: { items: { listing: true } },
+    const runScan = async (
+      mRepo: Repository<Meeting>,
+      oRepo: Repository<Offer>,
+      lRepo: Repository<Listing>,
+      ds?: any,
+    ) => {
+      const meeting = await mRepo.findOne({
+        where: { id: decoded.meetingId },
+        relations: { initiator: true, responder: true },
       });
-      if (offer?.items?.length) {
-        for (const item of offer.items) {
-          if (item.listing) {
-            await this.listingRepo.update(item.listing.id, {
-              status: 'exchanged' as any,
-            });
-          }
+      if (!meeting) {
+        throw new NotFoundException('Rendez-vous introuvable');
+      }
+
+      const isInitiator = meeting.initiator?.id === scannedByUserId;
+      const isResponder = meeting.responder?.id === scannedByUserId;
+      if (!isInitiator && !isResponder) {
+        throw new ForbiddenException('Vous ne participez pas à ce rendez-vous');
+      }
+
+      if (decoded.userId === scannedByUserId) {
+        throw new BadRequestException(
+          'Vous ne pouvez pas scanner votre propre QR code',
+        );
+      }
+
+      const expectedPartnerId = isInitiator
+        ? meeting.responder?.id
+        : meeting.initiator?.id;
+      if (decoded.userId !== expectedPartnerId) {
+        throw new BadRequestException(
+          'Ce QR code ne correspond pas à votre partenaire',
+        );
+      }
+
+      if (meeting.expiresAt && new Date() > meeting.expiresAt) {
+        meeting.status = MeetingStatus.EXPIRED;
+        await mRepo.save(meeting);
+        throw new BadRequestException('Ce rendez-vous a expiré (> 2h)');
+      }
+
+      if (meeting.status !== MeetingStatus.ACCEPTED) {
+        throw new BadRequestException(
+          'Le rendez-vous doit être accepté avant de scanner',
+        );
+      }
+
+      const now = new Date();
+      if (isInitiator) {
+        meeting.initiatorScannedAt = now;
+      } else {
+        meeting.responderScannedAt = now;
+      }
+
+      let becameValidated = false;
+      if (meeting.initiatorScannedAt && meeting.responderScannedAt) {
+        becameValidated = true;
+        meeting.status = MeetingStatus.VALIDATED;
+        meeting.scannedAt = now;
+        meeting.scannedById = scannedByUserId;
+
+        const offer = await oRepo.findOne({
+          where: { id: meeting.offerId },
+          relations: { items: { listing: true } },
+        });
+        const exchangedListingIds = (offer?.items || [])
+          .map((item) => item.listing?.id)
+          .filter((id): id is string => Boolean(id));
+
+        for (const lid of exchangedListingIds) {
+          await lRepo.update(lid, { status: 'exchanged' as any });
+        }
+
+        // Cancel any conflicting open offers / meetings referencing the exchanged listings
+        if (
+          ds &&
+          typeof ds.query === 'function' &&
+          exchangedListingIds.length > 0
+        ) {
+          await Promise.resolve(
+            ds.query(
+              `UPDATE offers SET status = 'cancelled'
+               WHERE id <> $1
+                 AND status IN ('pending', 'accepted', 'countered')
+                 AND id IN (
+                   SELECT offer_id FROM offer_items WHERE listing_id = ANY($2::uuid[])
+                 )`,
+              [meeting.offerId, exchangedListingIds],
+            ),
+          ).catch(() => {});
+          await Promise.resolve(
+            ds.query(
+              `UPDATE meetings
+               SET status = 'cancelled',
+                   cancel_reason = COALESCE(cancel_reason, 'Objet déjà échangé'),
+                   qr_payload_initiator = NULL,
+                   qr_payload_responder = NULL
+               WHERE id <> $1
+                 AND status IN ('proposed', 'accepted')
+                 AND offer_id IN (
+                   SELECT offer_id FROM offer_items WHERE listing_id = ANY($2::uuid[])
+                 )`,
+              [meeting.id, exchangedListingIds],
+            ),
+          ).catch(() => {});
         }
       }
 
-      // Notify both participants to leave mutual reviews (D5)
-      for (const uid of [meeting.initiator.id, meeting.responder.id]) {
+      const saved = await mRepo.save(meeting);
+      return { saved, becameValidated };
+    };
+
+    const { saved, becameValidated } =
+      typeof this.dataSource?.transaction === 'function'
+        ? await this.dataSource.transaction(async (manager) => {
+            // Serialize concurrent double-scans on the same meeting row
+            await manager
+              .createQueryBuilder(Meeting, 'meeting')
+              .setLock('pessimistic_write')
+              .where('meeting.id = :id', { id: decoded.meetingId })
+              .getOne();
+            return runScan(
+              manager.getRepository(Meeting),
+              manager.getRepository(Offer),
+              manager.getRepository(Listing),
+              manager,
+            );
+          })
+        : await runScan(
+            this.meetingRepo,
+            this.offerRepo,
+            this.listingRepo,
+            this.dataSource,
+          );
+
+    if (becameValidated) {
+      for (const uid of [saved.initiator?.id, saved.responder?.id].filter(Boolean)) {
         this.notificationsService
           .notifyUser(
-            uid,
+            uid!,
             NotificationType.MEETING_VALIDATED,
             'Échange validé par double scan !',
             'Laissez maintenant un avis à votre partenaire.',
-            { meetingId: meeting.id, route: `/review/${meeting.id}` },
+            { meetingId: saved.id, route: `/review/${saved.id}` },
           )
           .catch(() => {});
       }
     }
 
-    const saved = await this.meetingRepo.save(meeting);
     this.chatGateway?.emitMeetingUpdated({
       action: saved.status === MeetingStatus.VALIDATED ? 'completed' : 'scanned',
       offerId: saved.offerId,
       actorId: scannedByUserId,
       meeting: saved,
-      participantIds: [meeting.initiator?.id, meeting.responder?.id],
+      participantIds: [saved.initiator?.id, saved.responder?.id],
     });
-    return saved;
+    return sanitizeMeetingForUser(saved, scannedByUserId);
   }
 
   async getMeeting(meetingId: string): Promise<Meeting | null> {
@@ -550,6 +660,22 @@ export class MeetingsService implements OnModuleInit {
     return meeting;
   }
 
+  async getMeetingForUser(
+    meetingId: string,
+    userId: string,
+    role?: string,
+  ): Promise<(Meeting & { myQrPayload: string | null }) | null> {
+    const meeting = await this.getMeeting(meetingId);
+    if (!meeting) return null;
+    const isAdmin = role === 'admin' || role === 'super_admin';
+    const isParticipant =
+      meeting.initiator?.id === userId || meeting.responder?.id === userId;
+    if (!isParticipant && !isAdmin) {
+      throw new ForbiddenException('Accès refusé à ce rendez-vous');
+    }
+    return sanitizeMeetingForUser(meeting, userId);
+  }
+
   /**
    * Public certificate verification by reference (e.g. TRC-36CFD50D or full meeting UUID)
    */
@@ -564,24 +690,39 @@ export class MeetingsService implements OnModuleInit {
       throw new BadRequestException('Référence de certificat invalide.');
     }
 
-    const candidates = await this.meetingRepo.find({
-      where: {
-        status: In([MeetingStatus.VALIDATED, MeetingStatus.COMPLETED]),
-      },
-      relations: { initiator: true, responder: true },
-      order: { updatedAt: 'DESC' },
-      take: 200,
-    });
-
-    const match = candidates.find((m) =>
-      (m.id || '').replace(/-/g, '').toLowerCase().startsWith(cleaned),
-    );
+    let match: Meeting | null = null;
+    if (typeof this.meetingRepo.createQueryBuilder === 'function') {
+      match = await this.meetingRepo
+        .createQueryBuilder('m')
+        .leftJoinAndSelect('m.initiator', 'initiator')
+        .leftJoinAndSelect('m.responder', 'responder')
+        .where('m.status IN (:...statuses)', {
+          statuses: [MeetingStatus.VALIDATED, MeetingStatus.COMPLETED],
+        })
+        .andWhere(`REPLACE(LOWER(m.id::text), '-', '') LIKE :prefix`, {
+          prefix: `${cleaned}%`,
+        })
+        .orderBy('m.updatedAt', 'DESC')
+        .getOne();
+    } else {
+      const candidates = await this.meetingRepo.find({
+        where: {
+          status: In([MeetingStatus.VALIDATED, MeetingStatus.COMPLETED]),
+        },
+        relations: { initiator: true, responder: true },
+        order: { updatedAt: 'DESC' },
+      });
+      match =
+        candidates.find((m) =>
+          (m.id || '').replace(/-/g, '').toLowerCase().startsWith(cleaned),
+        ) || null;
+    }
 
     if (!match) {
       return {
         verified: false,
         reference: rawRef.trim().toUpperCase(),
-        message: 'Aucun certificat d\'échange validé ne correspond à cette référence.',
+        message: "Aucun certificat d'échange validé ne correspond à cette référence.",
       };
     }
 
@@ -589,6 +730,7 @@ export class MeetingsService implements OnModuleInit {
     const shortRef = `TRC-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
     const initInitial = (match.initiator?.displayName || 'M')[0].toUpperCase();
     const respInitial = (match.responder?.displayName || 'M')[0].toUpperCase();
+    const masked = `${initInitial}. ⇄ ${respInitial}.`;
 
     return {
       verified: true,
@@ -597,7 +739,8 @@ export class MeetingsService implements OnModuleInit {
       location: match.proposedLocation,
       scheduledAt: match.scheduledAt,
       validatedAt: match.scannedAt || match.updatedAt,
-      participantsMasked: `${initInitial}. ⇄ ${respInitial}.`,
+      participantsMasked: masked,
+      participants: masked,
     };
   }
 

@@ -7,16 +7,14 @@ import { Listing } from '../listings/listing.entity';
 import { Favorite } from '../favorites/favorite.entity';
 import { User } from '../users/user.entity';
 import { AuthModule } from '../auth/auth.module';
-import { ContentModerationService } from '../common/content-moderation.service';
-import { TranslationService } from '../common/translation.service';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Wishlist, Listing, Favorite, User]),
     forwardRef(() => AuthModule),
   ],
-  providers: [WishlistsService, ContentModerationService, TranslationService],
+  providers: [WishlistsService],
   controllers: [WishlistsController],
-  exports: [WishlistsService, ContentModerationService],
+  exports: [WishlistsService],
 })
 export class WishlistsModule {}

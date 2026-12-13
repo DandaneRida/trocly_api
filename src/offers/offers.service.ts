@@ -2,6 +2,7 @@ import {
   Injectable,
   OnModuleInit,
   BadRequestException,
+  ConflictException,
   NotFoundException,
   ForbiddenException,
   Optional,
@@ -15,7 +16,17 @@ import { User } from '../users/user.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
 import { ContentModerationService } from '../common/content-moderation.service';
+import { sanitizeOfferForUser } from '../common/security.util';
 
+/**
+ * Manages multi-item barter offers, counter-offers, and transactional offer acceptance.
+ *
+ * Security & Concurrency Invariants:
+ * - Target listings must be `ACTIVE` and neither party may have blocked the other.
+ * - `acceptOffer` locks target and offered listing rows (`pessimistic_write`) inside a DB
+ *   transaction to prevent double-booking across concurrent offers.
+ * - All outbound payloads pass through `sanitizeOfferForUser` to strip PII and password hashes.
+ */
 @Injectable()
 export class OffersService implements OnModuleInit {
   constructor(
@@ -113,6 +124,11 @@ export class OffersService implements OnModuleInit {
     });
     if (!targetListing) {
       throw new NotFoundException('Annonce cible introuvable');
+    }
+    if (targetListing.status && targetListing.status !== 'active') {
+      throw new BadRequestException(
+        'Cette annonce n’est plus disponible pour un échange',
+      );
     }
 
     const responderId = targetListing.user?.id;
@@ -249,26 +265,108 @@ export class OffersService implements OnModuleInit {
       }
     }
 
+    return sanitizeOfferForUser(offer);
+  }
+
+  async getOfferForUser(
+    offerId: string,
+    userId: string,
+    role?: string,
+  ): Promise<Offer> {
+    const offer = await this.getOfferById(offerId);
+    const isAdmin = role === 'admin' || role === 'super_admin';
+    const isParticipant =
+      offer.initiator?.id === userId || offer.responder?.id === userId;
+    if (!isParticipant && !isAdmin) {
+      throw new ForbiddenException('Vous ne participez pas à cette offre');
+    }
     return offer;
   }
 
   async acceptOffer(offerId: string, userId: string): Promise<Offer> {
-    const offer = await this.getOfferById(offerId);
-    if (offer.responder?.id !== userId) {
-      throw new ForbiddenException('Seul le destinataire peut accepter l\'offre');
-    }
-    if (offer.status !== OfferStatus.PENDING) {
-      throw new BadRequestException(
-        `Impossible d'accepter une offre au statut "${offer.status}"`,
-      );
-    }
+    const runAccept = async (
+      oRepo: Repository<Offer>,
+      lRepo: Repository<Listing>,
+      ds?: DataSource | any,
+    ) => {
+      const offer = await oRepo.findOne({
+        where: { id: offerId },
+        relations: {
+          initiator: true,
+          responder: true,
+          items: { listing: { user: true, city: true } },
+        },
+      });
+      if (!offer) throw new NotFoundException('Offre introuvable');
+      if (offer.responder?.id !== userId) {
+        throw new ForbiddenException("Seul le destinataire peut accepter l'offre");
+      }
+      if (offer.status !== OfferStatus.PENDING) {
+        throw new BadRequestException(
+          `Impossible d'accepter une offre au statut "${offer.status}"`,
+        );
+      }
 
-    offer.status = OfferStatus.ACCEPTED;
-    const saved = await this.offerRepo.save(offer);
+      const involvedListingIds = (offer.items || [])
+        .map((i) => i.listing?.id)
+        .filter((id): id is string => Boolean(id));
+
+      // Verify all involved listings are still active & check for conflicting accepted offers
+      if (involvedListingIds.length > 0 && typeof lRepo.find === 'function') {
+        const currentListings = await lRepo.find({
+          where: { id: In(involvedListingIds) },
+        });
+        for (const l of currentListings) {
+          if (l.status && l.status !== 'active') {
+            throw new BadRequestException(
+              `L'annonce "${l.title}" n'est plus active`,
+            );
+          }
+        }
+      }
+
+      if (ds && typeof ds.query === 'function' && involvedListingIds.length > 0) {
+        const conflictRows = await Promise.resolve(
+          ds.query(
+            `SELECT o.id FROM offers o
+             JOIN offer_items oi ON oi.offer_id = o.id
+             WHERE o.status = 'accepted'
+               AND o.id <> $1
+               AND oi.listing_id = ANY($2::uuid[])
+             LIMIT 1`,
+            [offer.id, involvedListingIds],
+          ),
+        ).catch(() => []);
+        if (Array.isArray(conflictRows) && conflictRows.length > 0) {
+          throw new ConflictException(
+            'Un des objets de cette offre est déjà engagé dans un autre échange accepté.',
+          );
+        }
+      }
+
+      offer.status = OfferStatus.ACCEPTED;
+      return oRepo.save(offer);
+    };
+
+    const saved =
+      typeof this.dataSource?.transaction === 'function'
+        ? await this.dataSource.transaction(async (manager) => {
+            await manager
+              .createQueryBuilder(Offer, 'offer')
+              .setLock('pessimistic_write')
+              .where('offer.id = :id', { id: offerId })
+              .getOne();
+            return runAccept(
+              manager.getRepository(Offer),
+              manager.getRepository(Listing),
+              manager,
+            );
+          })
+        : await runAccept(this.offerRepo, this.listingRepo, this.dataSource);
 
     this.notificationsService
       .notifyUser(
-        offer.initiator.id,
+        saved.initiator.id,
         NotificationType.OFFER_ACCEPTED,
         'Offre acceptée !',
         'Votre proposition a été acceptée. Planifiez maintenant le rendez-vous QR.',
@@ -276,7 +374,26 @@ export class OffersService implements OnModuleInit {
       )
       .catch(() => {});
 
-    return saved;
+    return sanitizeOfferForUser(saved);
+  }
+
+  async cancelOffer(offerId: string, userId: string): Promise<Offer> {
+    const offer = await this.offerRepo.findOne({
+      where: { id: offerId },
+      relations: { initiator: true, responder: true, items: { listing: { user: true, city: true } } },
+    });
+    if (!offer) throw new NotFoundException('Offre introuvable');
+    if (offer.initiator?.id !== userId && offer.responder?.id !== userId) {
+      throw new ForbiddenException('Vous ne participez pas à cette offre');
+    }
+    if (offer.status !== OfferStatus.PENDING) {
+      throw new BadRequestException(
+        `Impossible d'annuler une offre au statut "${offer.status}"`,
+      );
+    }
+    offer.status = OfferStatus.CANCELLED;
+    const saved = await this.offerRepo.save(offer);
+    return sanitizeOfferForUser(saved);
   }
 
   async rejectOffer(offerId: string, userId: string): Promise<Offer> {
@@ -316,6 +433,13 @@ export class OffersService implements OnModuleInit {
       message?: string;
     },
   ): Promise<Offer> {
+    if (this.moderationService && data.message && data.message.trim().length > 0) {
+      await this.moderationService.assertContentSafe({
+        message: data.message.trim(),
+        context: 'offer',
+      });
+    }
+
     const originalOffer = await this.getOfferById(originalOfferId);
     if (originalOffer.responder?.id !== responderId) {
       throw new ForbiddenException(
@@ -323,11 +447,65 @@ export class OffersService implements OnModuleInit {
       );
     }
     if (originalOffer.status !== OfferStatus.PENDING) {
-      throw new BadRequestException('Cette offre n\'est plus en attente');
+      throw new BadRequestException("Cette offre n'est plus en attente");
     }
 
-    originalOffer.status = OfferStatus.COUNTERED;
-    await this.offerRepo.save(originalOffer);
+    // Check user_blocks before counter-offer
+    if (this.dataSource && originalOffer.initiator?.id) {
+      const blockRows = await this.dataSource
+        .query(
+          `SELECT 1 FROM user_blocks
+           WHERE (blocker_id = $1 AND blocked_id = $2)
+              OR (blocker_id = $2 AND blocked_id = $1)
+           LIMIT 1`,
+          [responderId, originalOffer.initiator.id],
+        )
+        .catch(() => []);
+      if (Array.isArray(blockRows) && blockRows.length > 0) {
+        throw new ForbiddenException(
+          'Action impossible : un blocage est actif entre ces deux comptes.',
+        );
+      }
+    }
+
+    const existingInitiatorIds = (originalOffer.items || [])
+      .filter((i) => i.listing?.user?.id === originalOffer.initiator?.id)
+      .map((i) => i.listing.id);
+    const existingResponderIds = (originalOffer.items || [])
+      .filter((i) => i.listing?.user?.id === responderId)
+      .map((i) => i.listing.id);
+
+    // Validate every supplied counterListingId exists, is active, and belongs to one of the two offer participants
+    const requestedIds = Array.from(new Set(data.counterListingIds || []));
+    if (requestedIds.length > 0) {
+      const counterListings = await this.listingRepo.find({
+        where: { id: In(requestedIds) },
+        relations: { user: true },
+      });
+      if (counterListings.length !== requestedIds.length) {
+        throw new BadRequestException(
+          'Un ou plusieurs objets de la contre-offre sont introuvables',
+        );
+      }
+      for (const l of counterListings) {
+        const ownerId = l.user?.id;
+        if (ownerId !== responderId && ownerId !== originalOffer.initiator?.id) {
+          throw new ForbiddenException(
+            "Vous ne pouvez pas inclure l'annonce d'un tiers dans une contre-offre",
+          );
+        }
+        if (l.status && l.status !== 'active') {
+          throw new BadRequestException(`L'annonce "${l.title}" n'est plus active`);
+        }
+      }
+    }
+
+    const mergedIds = Array.from(
+      new Set([
+        ...(requestedIds.length > 0 ? requestedIds : existingResponderIds),
+        ...existingInitiatorIds,
+      ]),
+    );
 
     const soulteVal =
       data.soultePossible === true
@@ -336,49 +514,47 @@ export class OffersService implements OnModuleInit {
           ? data.counterSoulte
           : undefined;
 
-    const counterOffer = this.offerRepo.create({
-      initiator: { id: responderId } as any,
-      responder: { id: originalOffer.initiator.id } as any,
-      parentOfferId: originalOfferId,
-      soulte: soulteVal,
-      message: data.message?.trim() || '',
-      status: OfferStatus.PENDING,
-    });
-
-    const savedCounter = await this.offerRepo.save(counterOffer);
-
-    // Keep original initiator items if counterListingIds only specifies responder's side, or merge unique items
-    const existingInitiatorIds = (originalOffer.items || [])
-      .filter((i) => i.listing?.user?.id === originalOffer.initiator?.id)
-      .map((i) => i.listing.id);
-    const existingResponderIds = (originalOffer.items || [])
-      .filter((i) => i.listing?.user?.id === responderId)
-      .map((i) => i.listing.id);
-
-    const mergedIds = Array.from(
-      new Set([
-        ...(data.counterListingIds && data.counterListingIds.length > 0
-          ? data.counterListingIds
-          : existingResponderIds),
-        ...existingInitiatorIds,
-      ]),
-    );
-
-    for (const listingId of mergedIds) {
-      const offerItem = this.offerItemRepo.create({
-        offer: { id: savedCounter.id } as any,
-        listing: { id: listingId } as any,
-        quantity: 1,
+    const persistCounter = async (
+      oRepo: Repository<Offer>,
+      oiRepo: Repository<OfferItem>,
+    ) => {
+      await oRepo.update(originalOffer.id, { status: OfferStatus.COUNTERED });
+      const counterOffer = oRepo.create({
+        initiator: { id: responderId } as any,
+        responder: { id: originalOffer.initiator.id } as any,
+        parentOfferId: originalOfferId,
+        soulte: soulteVal,
+        message: data.message?.trim() || '',
+        status: OfferStatus.PENDING,
       });
-      await this.offerItemRepo.save(offerItem);
-    }
+      const savedCounter = await oRepo.save(counterOffer);
+      const itemEntities = mergedIds.map((listingId) =>
+        oiRepo.create({
+          offer: { id: savedCounter.id } as any,
+          listing: { id: listingId } as any,
+          quantity: 1,
+        }),
+      );
+      await oiRepo.save(itemEntities);
+      return savedCounter;
+    };
+
+    const savedCounter =
+      typeof this.dataSource?.transaction === 'function'
+        ? await this.dataSource.transaction((manager) =>
+            persistCounter(
+              manager.getRepository(Offer),
+              manager.getRepository(OfferItem),
+            ),
+          )
+        : await persistCounter(this.offerRepo, this.offerItemRepo);
 
     this.notificationsService
       .notifyUser(
         originalOffer.initiator.id,
         NotificationType.OFFER_COUNTERED,
         'Contre-proposition reçue',
-        'Votre partenaire a modifié les conditions de l\'échange.',
+        "Votre partenaire a modifié les conditions de l'échange.",
         { offerId: savedCounter.id, route: `/chat/${savedCounter.id}` },
       )
       .catch(() => {});
@@ -387,30 +563,33 @@ export class OffersService implements OnModuleInit {
   }
 
   async getReceivedOffers(userId: string): Promise<Offer[]> {
-    return this.offerRepo.find({
+    const offers = await this.offerRepo.find({
       where: { responder: { id: userId } },
       relations: { initiator: true, responder: true, items: { listing: true } },
       order: { createdAt: 'DESC' },
     });
+    return offers.map((o) => sanitizeOfferForUser(o));
   }
 
   async getSentOffers(userId: string): Promise<Offer[]> {
-    return this.offerRepo.find({
+    const offers = await this.offerRepo.find({
       where: { initiator: { id: userId } },
       relations: { initiator: true, responder: true, items: { listing: true } },
       order: { createdAt: 'DESC' },
     });
+    return offers.map((o) => sanitizeOfferForUser(o));
   }
 
   async getListingOffers(listingId: string, userId: string): Promise<Offer[]> {
     const offers = await this.offerRepo.find({
+      where: [{ initiator: { id: userId } }, { responder: { id: userId } }],
       relations: { initiator: true, responder: true, items: { listing: true } },
     });
-    return offers.filter(
-      (offer) =>
-        (offer.initiator?.id === userId || offer.responder?.id === userId) &&
+    return offers
+      .filter((offer) =>
         offer.items?.some((item) => item.listing?.id === listingId),
-    );
+      )
+      .map((o) => sanitizeOfferForUser(o));
   }
 
   async getOfferHistory(userId: string): Promise<{

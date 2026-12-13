@@ -9,7 +9,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, ILike, Between, DataSource } from 'typeorm';
+import { Repository, DataSource } from 'typeorm';
 import { Listing, ListingStatus } from './listing.entity';
 import { User } from '../users/user.entity';
 import { City } from '../cities/city.entity';
@@ -18,6 +18,7 @@ import { NotificationType } from '../notifications/notification.entity';
 import { TranslationService } from '../common/translation.service';
 import { ContentModerationService } from '../common/content-moderation.service';
 import { WishlistsService } from '../wishlists/wishlists.service';
+import { sanitizeListingForPublic } from '../common/security.util';
 
 @Injectable()
 export class ListingsService implements OnModuleInit {
@@ -468,58 +469,91 @@ export class ListingsService implements OnModuleInit {
       maxValue?: number;
       search?: string;
       status?: ListingStatus;
+      viewerId?: string;
     },
     pagination?: {
       page?: number;
       limit?: number;
     },
   ): Promise<{ listings: Listing[]; total: number }> {
-    const page = pagination?.page || 1;
-    const limit = pagination?.limit || 20;
+    const page = Math.max(1, pagination?.page || 1);
+    const limit = Math.min(100, Math.max(1, pagination?.limit || 20));
     const skip = (page - 1) * limit;
 
-    const baseWhere: any = {
-      status: filters?.status || ListingStatus.ACTIVE,
-    };
+    const escapeLike = (raw: string) => raw.replace(/[%_\\]/g, '\\$&');
+    const qb = this.listingRepo
+      .createQueryBuilder('l')
+      .leftJoinAndSelect('l.user', 'user')
+      .leftJoinAndSelect('l.city', 'city')
+      .where('l.status = :status', {
+        status: filters?.status || ListingStatus.ACTIVE,
+      });
 
     if (filters?.cityId) {
-      baseWhere.city = { id: filters.cityId };
+      qb.andWhere('city.id = :cityId', { cityId: filters.cityId });
     }
     if (filters?.category) {
-      baseWhere.category = ILike(`%${filters.category}%`);
+      qb.andWhere('l.category ILIKE :category', {
+        category: `%${escapeLike(filters.category)}%`,
+      });
     }
     if (filters?.condition) {
-      baseWhere.condition = ILike(`%${filters.condition}%`);
+      qb.andWhere('l.condition ILIKE :condition', {
+        condition: `%${escapeLike(filters.condition)}%`,
+      });
     }
-    if (filters?.minValue !== undefined || filters?.maxValue !== undefined) {
-      baseWhere.estimatedValue = Between(
-        filters?.minValue || 0,
-        filters?.maxValue || 999999,
+    if (filters?.minValue !== undefined) {
+      qb.andWhere('l.estimated_value >= :minValue', {
+        minValue: filters.minValue,
+      });
+    }
+    if (filters?.maxValue !== undefined) {
+      qb.andWhere('l.estimated_value <= :maxValue', {
+        maxValue: filters.maxValue,
+      });
+    }
+    if (filters?.search && filters.search.trim()) {
+      const cleanSearch = filters.search.trim();
+      const escaped = `%${escapeLike(cleanSearch)}%`;
+      // Leverage PostgreSQL GIN FTS index idx_listings_search_gin alongside prefix/substring matching
+      qb.andWhere(
+        `(to_tsvector('french', COALESCE(l.title, '') || ' ' || COALESCE(l.description, '')) @@ plainto_tsquery('french', :rawSearch) OR l.title ILIKE :escapedSearch OR l.title_ar ILIKE :escapedSearch)`,
+        { rawSearch: cleanSearch, escapedSearch: escaped },
       );
     }
 
-    const where = filters?.search
-      ? [
-          { ...baseWhere, title: ILike(`%${filters.search}%`) },
-          { ...baseWhere, titleAr: ILike(`%${filters.search}%`) },
-        ]
-      : baseWhere;
+    // Enforce user_blocks symmetrically when viewer is authenticated
+    if (filters?.viewerId) {
+      qb.andWhere(
+        `NOT EXISTS (
+          SELECT 1 FROM user_blocks ub
+          WHERE (ub.blocker_id = :viewerId AND ub.blocked_id = user.id)
+             OR (ub.blocker_id = user.id AND ub.blocked_id = :viewerId)
+        )`,
+        { viewerId: filters.viewerId },
+      );
+    }
 
-    const [listings, total] = await this.listingRepo.findAndCount({
-      where,
-      relations: { user: true, city: true },
-      order: { createdAt: 'DESC' },
-      skip,
-      take: limit,
-    });
+    const [listings, total] = await qb
+      .orderBy('l.createdAt', 'DESC')
+      .skip(skip)
+      .take(limit)
+      .getManyAndCount();
 
-    return { listings, total };
+    return {
+      listings: listings.map((l) => sanitizeListingForPublic(l)),
+      total,
+    };
   }
 
   /**
-   * Get single listing by ID
+   * Get single listing by ID (non-active listings are visible only to owner or admin)
    */
-  async getListingById(listingId: string): Promise<Listing> {
+  async getListingById(
+    listingId: string,
+    viewerId?: string | null,
+    viewerRole?: string | null,
+  ): Promise<Listing> {
     const listing = await this.listingRepo.findOne({
       where: { id: listingId },
       relations: { user: true, city: true },
@@ -527,14 +561,30 @@ export class ListingsService implements OnModuleInit {
 
     if (!listing) throw new NotFoundException('Listing not found');
 
+    const isOwner = Boolean(viewerId && listing.user?.id === viewerId);
+    const isAdmin = viewerRole === 'admin' || viewerRole === 'super_admin';
+    if (listing.status !== ListingStatus.ACTIVE && !isOwner && !isAdmin) {
+      throw new NotFoundException('Listing not found');
+    }
+
     const prevViews = Number(listing.attributes?.views) || 0;
+    this.listingRepo
+      .createQueryBuilder()
+      .update(Listing)
+      .set({
+        attributes: () =>
+          `jsonb_set(COALESCE(attributes, '{}'::jsonb), '{views}', to_jsonb(COALESCE((attributes->>'views')::int, 0) + 1), true)`,
+      })
+      .where('id = :id', { id: listing.id })
+      .execute()
+      .catch(() => {});
+
     listing.attributes = {
       ...listing.attributes,
       views: prevViews + 1,
     };
-    this.listingRepo.save(listing).catch(() => {});
 
-    return listing;
+    return sanitizeListingForPublic(listing);
   }
 
   async getSimilarListings(listingId: string, limit = 6): Promise<Listing[]> {
@@ -561,7 +611,7 @@ export class ListingsService implements OnModuleInit {
       const bSame = b.city?.id === curCity ? 1 : 0;
       return bSame - aSame;
     });
-    return filtered.slice(0, limit);
+    return filtered.slice(0, limit).map((l) => sanitizeListingForPublic(l));
   }
 
   /**
@@ -581,11 +631,21 @@ export class ListingsService implements OnModuleInit {
       attributes: Record<string, any>;
     }>,
   ): Promise<Listing> {
-    const listing = await this.getListingById(listingId);
+    const listing = await this.listingRepo.findOne({
+      where: { id: listingId },
+      relations: { user: true, city: true },
+    });
+    if (!listing) throw new NotFoundException('Listing not found');
 
     // Check ownership
     if (listing.user.id !== userId) {
       throw new ForbiddenException('You can only edit your own listings');
+    }
+
+    if (listing.status === ListingStatus.EXCHANGED) {
+      throw new BadRequestException(
+        'Impossible de modifier une annonce déjà échangée',
+      );
     }
 
     // Update fields
@@ -675,23 +735,62 @@ export class ListingsService implements OnModuleInit {
   }
 
   /**
-   * B3 - Change listing status
-   * Statuses: active, archived, exchanged, unavailable
+   * B3 - Change listing status (owner-only, restricted transitions):
+   * Owners cannot self-approve PENDING_REVIEW/REJECTED listings or forge EXCHANGED status.
    */
   async changeListingStatus(
     listingId: string,
     userId: string,
     newStatus: ListingStatus,
   ): Promise<Listing> {
-    const listing = await this.getListingById(listingId);
+    const listing = await this.listingRepo.findOne({
+      where: { id: listingId },
+      relations: { user: true, city: true },
+    });
+    if (!listing) throw new NotFoundException('Listing not found');
 
     // Check ownership
     if (listing.user.id !== userId) {
       throw new ForbiddenException('You can only modify your own listings');
     }
 
+    if (newStatus === ListingStatus.EXCHANGED) {
+      throw new ForbiddenException(
+        "Le statut 'exchanged' ne peut être défini que via la validation QR d'un échange.",
+      );
+    }
+
+    if (
+      listing.status === ListingStatus.EXCHANGED &&
+      newStatus !== ListingStatus.ARCHIVED
+    ) {
+      throw new BadRequestException(
+        'Une annonce déjà échangée ne peut plus être réactivée.',
+      );
+    }
+
+    if (
+      newStatus === ListingStatus.ACTIVE &&
+      listing.status !== ListingStatus.UNAVAILABLE &&
+      listing.status !== ListingStatus.ACTIVE
+    ) {
+      throw new ForbiddenException(
+        "Vous ne pouvez pas publier vous-même une annonce en attente, refusée ou archivée.",
+      );
+    }
+
+    if (
+      ![
+        ListingStatus.ACTIVE,
+        ListingStatus.UNAVAILABLE,
+        ListingStatus.ARCHIVED,
+      ].includes(newStatus)
+    ) {
+      throw new BadRequestException('Transition de statut non autorisée.');
+    }
+
     listing.status = newStatus;
-    return await this.listingRepo.save(listing);
+    return sanitizeListingForPublic(await this.listingRepo.save(listing));
   }
 
   /**
@@ -954,7 +1053,7 @@ export class ListingsService implements OnModuleInit {
       }
 
       return {
-        ...cand,
+        ...sanitizeListingForPublic(cand),
         matchScore: Math.min(score, 99),
         matchReason:
           reasons.length > 0 ? reasons.join(' · ') : 'Compatible dans votre région',
@@ -966,7 +1065,7 @@ export class ListingsService implements OnModuleInit {
   }
 
   /**
-   * Get categories (for dropdown filters)
+   * Get categories (SELECT DISTINCT — avoids full-table hydration)
    */
   async getCategories(): Promise<string[]> {
     const defaultCategories = [
@@ -978,22 +1077,26 @@ export class ListingsService implements OnModuleInit {
       'Livres',
       'Bricolage',
     ];
-    const listings = await this.listingRepo.find({
-      select: { category: true },
-    });
-    const foundCategories = listings.map(l => l.category).filter(Boolean);
+    const rows = await this.listingRepo
+      .createQueryBuilder('l')
+      .select('DISTINCT l.category', 'category')
+      .where('l.category IS NOT NULL')
+      .getRawMany<{ category: string }>();
+    const foundCategories = rows.map((r) => r.category).filter(Boolean);
     return Array.from(new Set([...defaultCategories, ...foundCategories]));
   }
 
   /**
-   * Get conditions (for dropdown filters)
+   * Get conditions (SELECT DISTINCT — avoids full-table hydration)
    */
   async getConditions(): Promise<string[]> {
     const defaultConditions = ['neuf', 'comme_neuf', 'tres_bon', 'bon', 'use'];
-    const listings = await this.listingRepo.find({
-      select: { condition: true },
-    });
-    const found = listings.map(l => l.condition).filter(Boolean);
+    const rows = await this.listingRepo
+      .createQueryBuilder('l')
+      .select('DISTINCT l.condition', 'condition')
+      .where('l.condition IS NOT NULL')
+      .getRawMany<{ condition: string }>();
+    const found = rows.map((r) => r.condition).filter(Boolean);
     return Array.from(new Set([...defaultConditions, ...found]));
   }
 }

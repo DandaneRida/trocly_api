@@ -14,6 +14,8 @@ import {
 import { AdminService } from './admin.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
+import { RateLimit } from '../common/guards/rate-limit.guard';
+import { AdminLoginDto } from '../common/dto/api.dto';
 import { ReportStatus } from '../reports/report.entity';
 import { ListingStatus } from '../listings/listing.entity';
 
@@ -22,7 +24,8 @@ export class AdminController {
   constructor(private adminService: AdminService) {}
 
   @Post('login')
-  async adminLogin(@Body() body: { email: string; password: string }) {
+  @RateLimit(5, 60_000)
+  async adminLogin(@Body() body: AdminLoginDto) {
     return this.adminService.loginAdmin(body?.email, body?.password);
   }
 
@@ -73,8 +76,12 @@ export class AdminController {
       role?: string;
       whatsappVerified?: boolean;
     },
+    @Request() req: any,
   ) {
-    return this.adminService.createUser(body);
+    return this.adminService.createUser(
+      body,
+      req?.user?.email || req?.user?.sub,
+    );
   }
 
   @UseGuards(JwtAuthGuard, AdminGuard)
@@ -92,8 +99,13 @@ export class AdminController {
       isActive?: boolean;
       whatsappVerified?: boolean;
     },
+    @Request() req: any,
   ) {
-    return this.adminService.updateUser(id, body);
+    return this.adminService.updateUser(
+      id,
+      body,
+      req?.user?.email || req?.user?.sub,
+    );
   }
 
   @UseGuards(JwtAuthGuard, AdminGuard)

@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import { CyclesService } from './cycles.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { ProposeCycleDto } from '../common/dto/api.dto';
 
 @Controller('cycles')
 @UseGuards(JwtAuthGuard)
@@ -23,10 +24,8 @@ export class CyclesController {
    */
   @Get('discover')
   async discoverCycles(@Request() req: any, @Query('limit') limit?: string) {
-    return this.cyclesService.detectCyclesForUser(
-      req.user.sub,
-      limit ? parseInt(limit, 10) : 12,
-    );
+    const safeLimit = Math.min(30, Math.max(1, parseInt(limit || '12', 10) || 12));
+    return this.cyclesService.detectCyclesForUser(req.user.sub, safeLimit);
   }
 
   /**
@@ -43,14 +42,7 @@ export class CyclesController {
   @Post('propose')
   async proposeCycle(
     @Request() req: any,
-    @Body()
-    body: {
-      listingAId: string;
-      listingBId: string;
-      listingCId: string;
-      matchScore?: number;
-      message?: string;
-    },
+    @Body() body: ProposeCycleDto,
   ) {
     return this.cyclesService.proposeCycle(req.user.sub, body);
   }

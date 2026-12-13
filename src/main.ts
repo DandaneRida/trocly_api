@@ -17,11 +17,14 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'path';
+import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  app.useBodyParser('json', { limit: '10mb' });
-  app.useBodyParser('urlencoded', { limit: '10mb', extended: true });
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.useBodyParser('json', { limit: '2mb' });
+  app.useBodyParser('urlencoded', { limit: '2mb', extended: true });
 
   // HTTP security headers (OWASP baseline)
   app.use((_req: any, res: any, next: () => void) => {
@@ -32,6 +35,12 @@ async function bootstrap() {
       'Permissions-Policy',
       'camera=(self), geolocation=(self), microphone=()',
     );
+    if (process.env.NODE_ENV === 'production') {
+      res.setHeader(
+        'Strict-Transport-Security',
+        'max-age=31536000; includeSubDomains',
+      );
+    }
     next();
   });
 
@@ -39,12 +48,19 @@ async function bootstrap() {
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
+  const isProd = process.env.NODE_ENV === 'production';
   app.enableCors({
-    origin: allowedOrigins.length > 0 ? allowedOrigins : true,
-    credentials: true,
+    origin:
+      allowedOrigins.length > 0
+        ? allowedOrigins
+        : isProd
+          ? false
+          : true,
+    credentials: allowedOrigins.length > 0 || !isProd,
   });
 
-  // Global input validation & payload transformation
+  // Global input validation & normalized exception handling
+  app.useGlobalFilters(new GlobalExceptionFilter());
   app.useGlobalPipes(
     new ValidationPipe({
       transform: true,
@@ -64,8 +80,11 @@ async function bootstrap() {
   await app.listen(port, '0.0.0.0');
   console.log(`Trocly API listening on http://0.0.0.0:${port}`);
 
-  // Mount OpenAPI / Swagger lazily after port is open (avoids 8s+ cold-start overhead)
-  if (process.env.DISABLE_SWAGGER !== 'true') {
+  // Mount OpenAPI / Swagger lazily only when enabled (disabled by default in production)
+  const enableSwagger =
+    process.env.DISABLE_SWAGGER !== 'true' &&
+    (!isProd || process.env.ENABLE_SWAGGER === 'true');
+  if (enableSwagger) {
     setImmediate(async () => {
       try {
         const { DocumentBuilder, SwaggerModule } = await import(

@@ -14,6 +14,7 @@ import {
 import { MeetingsService } from './meetings.service';
 import { OptimalMeetingService } from './optimal-meeting.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { CreateMeetingDto, ScanQrDto } from '../common/dto/api.dto';
 
 @Controller('meetings')
 export class MeetingsController {
@@ -60,13 +61,7 @@ export class MeetingsController {
   @UseGuards(JwtAuthGuard)
   @Post()
   async createMeeting(
-    @Body()
-    body: {
-      offerId: string;
-      responderId?: string;
-      proposedLocation: string;
-      scheduledAt: string;
-    },
+    @Body() body: CreateMeetingDto,
     @Request() req: any,
   ) {
     if (!body.offerId || !body.proposedLocation || !body.scheduledAt) {
@@ -120,7 +115,7 @@ export class MeetingsController {
 
   @UseGuards(JwtAuthGuard)
   @Post('qr/scan')
-  async scanQRCode(@Body() body: { payload: string }, @Request() req: any) {
+  async scanQRCode(@Body() body: ScanQrDto, @Request() req: any) {
     if (!body?.payload) {
       throw new BadRequestException('payload QR requis');
     }
@@ -129,8 +124,15 @@ export class MeetingsController {
 
   @UseGuards(JwtAuthGuard)
   @Get(':id')
-  async getMeeting(@Param('id', ParseUUIDPipe) meetingId: string) {
-    const meeting = await this.meetingsService.getMeeting(meetingId);
+  async getMeeting(
+    @Param('id', ParseUUIDPipe) meetingId: string,
+    @Request() req: any,
+  ) {
+    const meeting = await this.meetingsService.getMeetingForUser(
+      meetingId,
+      req.user.sub,
+      req.user.role,
+    );
     if (!meeting) throw new NotFoundException('Rendez-vous introuvable');
     return meeting;
   }

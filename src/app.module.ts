@@ -4,8 +4,8 @@ import { APP_GUARD } from '@nestjs/core';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ScheduleModule } from '@nestjs/schedule';
-import { AppService } from './app.service';
 import { HealthController } from './health/health.controller';
+import { CommonModule } from './common/common.module';
 import { RateLimitGuard } from './common/guards/rate-limit.guard';
 import {
   buildTypeOrmModuleOptions,
@@ -60,6 +60,7 @@ import { CyclesModule } from './cycles/cycles.module';
       dataSourceFactory: async (options) =>
         initializeAndBootstrapDataSource(options),
     }),
+    CommonModule,
     CitiesModule,
     AuthModule,
     UsersModule,
@@ -78,7 +79,6 @@ import { CyclesModule } from './cycles/cycles.module';
   ],
   controllers: [HealthController],
   providers: [
-    AppService,
     {
       provide: APP_GUARD,
       useClass: RateLimitGuard,

@@ -22,7 +22,7 @@ export class User {
   @Column({ type: 'varchar', length: 255, unique: true, nullable: true })
   email: string | null;
 
-  @Column({ name: 'password_hash', type: 'text', nullable: true })
+  @Column({ name: 'password_hash', type: 'text', nullable: true, select: false })
   passwordHash: string | null;
 
   @Column({ name: 'whatsapp_verified', type: 'boolean', default: false })
