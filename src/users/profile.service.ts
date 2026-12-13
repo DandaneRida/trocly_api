@@ -11,18 +11,20 @@ import { DataSource, Repository } from 'typeorm';
 import { User } from './user.entity';
 import { Listing, ListingStatus } from '../listings/listing.entity';
 import { Review } from '../reviews/review.entity';
+import { Meeting, MeetingStatus } from '../meetings/meeting.entity';
 import { City } from '../cities/city.entity';
 import { sanitizeUser } from '../auth/auth.service';
+import { calculateTrustScore } from './trust-score';
 
 // Estimated environmental savings per reused item (kg CO2 avoided / kg waste avoided)
 const ECO_FACTORS: Record<string, { co2: number; waste: number }> = {
-  'vêtements': { co2: 8, waste: 0.6 },
-  'électronique': { co2: 40, waste: 1.5 },
-  'maison': { co2: 15, waste: 4 },
-  'véhicules': { co2: 120, waste: 15 },
-  'sport': { co2: 12, waste: 2 },
-  'livres': { co2: 2, waste: 0.5 },
-  'bricolage': { co2: 10, waste: 3 },
+  vêtements: { co2: 8, waste: 0.6 },
+  électronique: { co2: 40, waste: 1.5 },
+  maison: { co2: 15, waste: 4 },
+  véhicules: { co2: 120, waste: 15 },
+  sport: { co2: 12, waste: 2 },
+  livres: { co2: 2, waste: 0.5 },
+  bricolage: { co2: 10, waste: 3 },
 };
 
 @Injectable()
@@ -32,6 +34,7 @@ export class ProfileService implements OnModuleInit {
     @InjectRepository(Listing) private listingRepo: Repository<Listing>,
     @InjectRepository(Review) private reviewRepo: Repository<Review>,
     @InjectRepository(City) private cityRepo: Repository<City>,
+    @InjectRepository(Meeting) private meetingRepo: Repository<Meeting>,
     @Optional() private dataSource?: DataSource,
   ) {}
 
@@ -88,19 +91,26 @@ export class ProfileService implements OnModuleInit {
     if (body.displayName !== undefined) {
       const cleanName = body.displayName.trim();
       if (cleanName.length < 2) {
-        throw new BadRequestException('Le nom doit contenir au moins 2 caractères.');
+        throw new BadRequestException(
+          'Le nom doit contenir au moins 2 caractères.',
+        );
       }
       user.displayName = cleanName.slice(0, 80);
     }
     if (body.cityId !== undefined) {
-      const city = await this.cityRepo.findOne({ where: { id: Number(body.cityId) } });
+      const city = await this.cityRepo.findOne({
+        where: { id: Number(body.cityId) },
+      });
       if (!city) throw new BadRequestException('Ville introuvable.');
       user.city = city;
     }
     if (body.photo !== undefined) {
       user.photo = body.photo.trim();
     }
-    if (body.whatsappNumber !== undefined && body.whatsappNumber.trim() !== '') {
+    if (
+      body.whatsappNumber !== undefined &&
+      body.whatsappNumber.trim() !== ''
+    ) {
       const normalized = this.normalizeMoroccanWhatsapp(body.whatsappNumber);
       const existingOwner = await this.userRepo.findOne({
         where: { whatsappNumber: normalized },
@@ -133,7 +143,9 @@ export class ProfileService implements OnModuleInit {
 
   async blockUser(blockerId: string, blockedId: string) {
     if (!blockedId || blockerId === blockedId) {
-      throw new BadRequestException('Vous ne pouvez pas vous bloquer vous-même.');
+      throw new BadRequestException(
+        'Vous ne pouvez pas vous bloquer vous-même.',
+      );
     }
     const target = await this.userRepo.findOne({ where: { id: blockedId } });
     if (!target) throw new NotFoundException('Utilisateur introuvable.');
@@ -175,56 +187,84 @@ export class ProfileService implements OnModuleInit {
     });
 
     const active = listings.filter((l) => l.status === ListingStatus.ACTIVE);
-    const exchanged = listings.filter((l) => l.status === ListingStatus.EXCHANGED);
+    const exchanged = listings.filter(
+      (l) => l.status === ListingStatus.EXCHANGED,
+    );
+    const completedExchanges = await this.meetingRepo.count({
+      where: [
+        { initiator: { id: userId }, status: MeetingStatus.VALIDATED },
+        { responder: { id: userId }, status: MeetingStatus.VALIDATED },
+        { initiator: { id: userId }, status: MeetingStatus.COMPLETED },
+        { responder: { id: userId }, status: MeetingStatus.COMPLETED },
+      ],
+    });
 
     let co2 = 0;
     let waste = 0;
     for (const l of exchanged) {
-      const f = ECO_FACTORS[(l.category || '').toLowerCase()] || { co2: 10, waste: 2 };
+      const f = ECO_FACTORS[(l.category || '').toLowerCase()] || {
+        co2: 10,
+        waste: 2,
+      };
       co2 += f.co2;
       waste += f.waste;
     }
 
-    let reviews: Review[] = [];
-    try {
-      reviews = await this.reviewRepo.find({
-        where: { reviewee: { id: userId }, isRevealed: true },
-        relations: { reviewer: true },
-        order: { createdAt: 'DESC' },
-        take: 20,
-      });
-    } catch {}
+    const allReviews = await this.reviewRepo.find({
+      where: { reviewee: { id: userId } },
+      relations: { reviewer: true },
+      order: { createdAt: 'DESC' },
+    });
+    const visibleAfter = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const reviews = allReviews.filter(
+      (review) =>
+        review.isRevealed ||
+        new Date(review.createdAt).getTime() <= visibleAfter,
+    );
     const totalReviews = reviews.length;
     const avgRating =
       totalReviews > 0
         ? reviews.reduce((s, r) => s + (r.rating || 0), 0) / totalReviews
         : 0;
 
-    const trustScore = Math.min(
-      100,
-      Math.round(
-        40 +
-          (user.whatsappVerified ? 15 : 0) +
-          Math.min(exchanged.length, 6) * 5 +
-          (totalReviews > 0 ? (avgRating / 5) * 15 : 0),
-      ),
-    );
+    const trustScore = calculateTrustScore({
+      whatsappVerified: Boolean(user.whatsappVerified),
+      completedExchanges,
+      averageRating: avgRating,
+      totalReviews,
+    });
 
     const badges: Array<{ key: string; labelFr: string; labelAr: string }> = [];
     if (user.whatsappVerified) {
       badges.push({ key: 'verified', labelFr: 'Vérifié', labelAr: 'موثّق' });
     }
     if (exchanged.length >= 1) {
-      badges.push({ key: 'first_swap', labelFr: 'Premier troc', labelAr: 'أول مقايضة' });
+      badges.push({
+        key: 'first_swap',
+        labelFr: 'Premier troc',
+        labelAr: 'أول مقايضة',
+      });
     }
     if (exchanged.length >= 3) {
-      badges.push({ key: 'trader', labelFr: 'Troqueur confirmé', labelAr: 'مقايض محترف' });
+      badges.push({
+        key: 'trader',
+        labelFr: 'Troqueur confirmé',
+        labelAr: 'مقايض محترف',
+      });
     }
     if (co2 >= 50) {
-      badges.push({ key: 'eco', labelFr: 'Ambassadeur Éco 🌱', labelAr: 'سفير البيئة 🌱' });
+      badges.push({
+        key: 'eco',
+        labelFr: 'Ambassadeur Éco 🌱',
+        labelAr: 'سفير البيئة 🌱',
+      });
     }
     if (totalReviews >= 3 && avgRating >= 4.5) {
-      badges.push({ key: 'top_rated', labelFr: 'Très bien noté ⭐', labelAr: 'تقييم ممتاز ⭐' });
+      badges.push({
+        key: 'top_rated',
+        labelFr: 'Très bien noté ⭐',
+        labelAr: 'تقييم ممتاز ⭐',
+      });
     }
 
     return {
@@ -237,7 +277,7 @@ export class ProfileService implements OnModuleInit {
       trustScore,
       stats: {
         activeListings: active.length,
-        exchangesCompleted: exchanged.length,
+        exchangesCompleted: completedExchanges,
         totalReviews,
         avgRating: Math.round(avgRating * 10) / 10,
       },
@@ -247,7 +287,7 @@ export class ProfileService implements OnModuleInit {
         itemsReused: exchanged.length,
       },
       badges,
-      reviews: reviews.map((r) => ({
+      reviews: reviews.slice(0, 20).map((r) => ({
         id: r.id,
         rating: r.rating,
         comment: r.comment || '',

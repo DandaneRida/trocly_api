@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { ListingsService } from './listings.service';
 import { ListingStatus } from './listing.entity';
+import { CreateListingDto, UpdateListingDto } from './dto/listing.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ContentModerationService } from '../common/content-moderation.service';
 
@@ -212,20 +213,7 @@ export class ListingsController {
   @Post()
   async createListing(
     @Request() req: any,
-    @Body()
-    body: {
-      title: string;
-      description?: string;
-      category: string;
-      condition: string;
-      estimatedValue: number;
-      cityId: number;
-      photos?: string[];
-      neighborhood?: string;
-      lat?: number;
-      lng?: number;
-      attributes?: Record<string, any>;
-    },
+    @Body() body: CreateListingDto,
   ) {
     const userId = req.user?.sub;
     if (!userId) {
@@ -267,17 +255,7 @@ export class ListingsController {
   async updateListing(
     @Request() req: any,
     @Param('id', ParseUUIDPipe) listingId: string,
-    @Body()
-    body: Partial<{
-      title: string;
-      description: string;
-      category: string;
-      condition: string;
-      estimatedValue: number;
-      cityId: number;
-      photos: string[];
-      attributes: Record<string, any>;
-    }>,
+    @Body() body: UpdateListingDto,
   ) {
     const userId = req.user?.sub;
     if (!userId) {

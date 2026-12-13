@@ -10,6 +10,7 @@ import { DataSource, Repository } from 'typeorm';
 import { Review } from './review.entity';
 import { Meeting, MeetingStatus } from '../meetings/meeting.entity';
 import { User } from '../users/user.entity';
+import { calculateTrustScore } from '../users/trust-score';
 import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
 
@@ -55,7 +56,7 @@ export class ReviewsService implements OnModuleInit {
       meeting.status !== MeetingStatus.COMPLETED
     ) {
       throw new BadRequestException(
-        'Vous ne pouvez évaluer qu\'un échange validé par QR',
+        "Vous ne pouvez évaluer qu'un échange validé par QR",
       );
     }
 
@@ -63,7 +64,7 @@ export class ReviewsService implements OnModuleInit {
       meeting.initiator?.id === reviewerId ||
       meeting.responder?.id === reviewerId;
     if (!isParticipant) {
-      throw new ForbiddenException('Vous n\'avez pas participé à cet échange');
+      throw new ForbiddenException("Vous n'avez pas participé à cet échange");
     }
 
     const revieweeId =
@@ -130,7 +131,7 @@ export class ReviewsService implements OnModuleInit {
         .notifyUser(
           revieweeId,
           NotificationType.REVIEW_RECEIVED,
-          'Votre partenaire a évalué l\'échange',
+          "Votre partenaire a évalué l'échange",
           'Laissez votre avis pour découvrir le sien.',
           { meetingId, route: `/review/${meetingId}` },
         )
@@ -174,25 +175,30 @@ export class ReviewsService implements OnModuleInit {
     trustScore: number;
     reviews: Review[];
   }> {
-    const reviews = await this.getUserReviews(userId);
-    const completedExchanges = await this.meetingRepo.count({
-      where: [
-        { initiator: { id: userId }, status: MeetingStatus.VALIDATED },
-        { responder: { id: userId }, status: MeetingStatus.VALIDATED },
-        { initiator: { id: userId }, status: MeetingStatus.COMPLETED },
-        { responder: { id: userId }, status: MeetingStatus.COMPLETED },
-      ],
-    });
+    const [reviews, completedExchanges, user] = await Promise.all([
+      this.getUserReviews(userId),
+      this.meetingRepo.count({
+        where: [
+          { initiator: { id: userId }, status: MeetingStatus.VALIDATED },
+          { responder: { id: userId }, status: MeetingStatus.VALIDATED },
+          { initiator: { id: userId }, status: MeetingStatus.COMPLETED },
+          { responder: { id: userId }, status: MeetingStatus.COMPLETED },
+        ],
+      }),
+      this.userRepo.findOne({ where: { id: userId } }),
+    ]);
 
     const averageRating =
       reviews.length > 0
         ? reviews.reduce((sum, r) => sum + r.rating, 0) / reviews.length
         : 0;
 
-    // Trust score (0-100): base 60 (verified WhatsApp) + up to 25 from rating + up to 15 from completed exchanges
-    const ratingBonus = reviews.length > 0 ? (averageRating / 5) * 25 : 15;
-    const exchangeBonus = Math.min(completedExchanges * 3, 15);
-    const trustScore = Math.min(100, Math.round(60 + ratingBonus + exchangeBonus));
+    const trustScore = calculateTrustScore({
+      whatsappVerified: Boolean(user?.whatsappVerified),
+      completedExchanges,
+      averageRating,
+      totalReviews: reviews.length,
+    });
 
     return {
       userId,

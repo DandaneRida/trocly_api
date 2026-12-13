@@ -69,9 +69,7 @@ describe('ReviewsService (Unit)', () => {
     expect(first.isRevealed).toBe(false);
 
     // 2nd review: no existing review for u2, partner review exists
-    reviewRepo.findOne
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(first);
+    reviewRepo.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(first);
     const second = await service.createReview('m-1', 'u2', {
       rating: 4,
       tags: ['Aimable'],
@@ -79,5 +77,27 @@ describe('ReviewsService (Unit)', () => {
     expect(second.isRevealed).toBe(true);
     expect(first.isRevealed).toBe(true);
     expect(meeting.status).toBe(MeetingStatus.COMPLETED);
+  });
+
+  it('uses the shared trust-score formula for user statistics', async () => {
+    reviewRepo.find.mockResolvedValue([
+      { rating: 4, isRevealed: true, createdAt: new Date() },
+    ]);
+    meetingRepo.count.mockResolvedValue(3);
+    userRepo.findOne = jest.fn().mockResolvedValue({ whatsappVerified: true });
+
+    const stats = await service.getUserStats('u1');
+
+    expect(stats.trustScore).toBe(82);
+  });
+
+  it('does not give a new user review points by default', async () => {
+    reviewRepo.find.mockResolvedValue([]);
+    meetingRepo.count.mockResolvedValue(0);
+    userRepo.findOne = jest.fn().mockResolvedValue({ whatsappVerified: false });
+
+    const stats = await service.getUserStats('u1');
+
+    expect(stats.trustScore).toBe(40);
   });
 });

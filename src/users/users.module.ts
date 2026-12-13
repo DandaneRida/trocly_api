@@ -7,9 +7,10 @@ import { User } from './user.entity';
 import { Listing } from '../listings/listing.entity';
 import { Review } from '../reviews/review.entity';
 import { City } from '../cities/city.entity';
+import { Meeting } from '../meetings/meeting.entity';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([User, Listing, Review, City])],
+  imports: [TypeOrmModule.forFeature([User, Listing, Review, City, Meeting])],
   providers: [UsersService, ProfileService],
   controllers: [UsersController],
   exports: [UsersService], // Crucial pour que le module Auth puisse l'utiliser

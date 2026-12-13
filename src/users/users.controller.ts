@@ -11,6 +11,7 @@ import {
   Request,
 } from '@nestjs/common';
 import { ProfileService } from './profile.service';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('users')
@@ -25,13 +26,7 @@ export class UsersController {
   @Patch('me')
   async updateMe(
     @Request() req: any,
-    @Body()
-    body: {
-      displayName?: string;
-      cityId?: number;
-      photo?: string;
-      whatsappNumber?: string;
-    },
+    @Body() body: UpdateProfileDto,
   ) {
     return this.profileService.updateMe(req.user.sub, body || {});
   }

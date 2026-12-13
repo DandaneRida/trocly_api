@@ -9,6 +9,7 @@ import {
   Request,
 } from '@nestjs/common';
 import { ReviewsService } from './reviews.service';
+import { CreateReviewDto } from './dto/create-review.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('reviews')
@@ -22,13 +23,7 @@ export class ReviewsController {
   @Post()
   @UseGuards(JwtAuthGuard)
   async createReview(
-    @Body()
-    body: {
-      meetingId: string;
-      rating: number;
-      comment?: string;
-      tags?: string[];
-    },
+    @Body() body: CreateReviewDto,
     @Request() req: any,
   ) {
     return this.reviewsService.createReview(body.meetingId, req.user.sub, {

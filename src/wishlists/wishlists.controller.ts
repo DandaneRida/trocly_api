@@ -11,6 +11,7 @@ import {
   Request,
 } from '@nestjs/common';
 import { WishlistsService } from './wishlists.service';
+import { CreateWishlistDto } from './dto/wishlist.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('wishlists')
@@ -26,14 +27,7 @@ export class WishlistsController {
   @Post()
   async createWishlist(
     @Request() req: any,
-    @Body()
-    body: {
-      title: string;
-      category?: string;
-      preferredCondition?: string;
-      cityId?: number;
-      priority?: number;
-    },
+    @Body() body: CreateWishlistDto,
   ) {
     return this.wishlistsService.createWishlistItem(req.user.sub, body);
   }

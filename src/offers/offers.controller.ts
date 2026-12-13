@@ -10,6 +10,7 @@ import {
   Request,
 } from '@nestjs/common';
 import { OffersService } from './offers.service';
+import { CreateCounterOfferDto, CreateOfferDto } from './dto/offer.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
 @Controller('offers')
@@ -19,14 +20,7 @@ export class OffersController {
 
   @Post()
   async createOffer(
-    @Body()
-    body: {
-      targetListingId: string;
-      offeringListingIds: string[];
-      soulte?: number;
-      soultePossible?: boolean;
-      message?: string;
-    },
+    @Body() body: CreateOfferDto,
     @Request() req: any,
   ) {
     return this.offersService.createOffer(req.user.sub, body);
@@ -73,13 +67,7 @@ export class OffersController {
   @Post(':id/counter')
   async createCounterOffer(
     @Param('id', ParseUUIDPipe) originalOfferId: string,
-    @Body()
-    body: {
-      counterListingIds: string[];
-      counterSoulte?: number;
-      soultePossible?: boolean;
-      message?: string;
-    },
+    @Body() body: CreateCounterOfferDto,
     @Request() req: any,
   ) {
     return this.offersService.createCounterOffer(

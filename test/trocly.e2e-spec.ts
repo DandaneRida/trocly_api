@@ -455,5 +455,25 @@ describe('Trocly Full Integration Flow (e2e)', () => {
     await request(app.getHttpServer())
       .get('/listings/not-a-uuid')
       .expect(400);
+
+    // DTO validation rejects invalid listing & out-of-range review rating with 400
+    await request(app.getHttpServer())
+      .post('/listings')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ title: 'A', category: 'Maison', condition: 'bon', cityId: validCityId })
+      .expect(400);
+
+    await request(app.getHttpServer())
+      .post('/reviews')
+      .set('Authorization', `Bearer ${tokenA}`)
+      .send({ meetingId, rating: 9 })
+      .expect(400);
+
+    // Client crash telemetry endpoint accepts structured report
+    const crashRes = await request(app.getHttpServer())
+      .post('/health/client-crash')
+      .send({ message: 'E2E synthetic crash', platform: 'flutter-test', route: '/feed' })
+      .expect(201);
+    expect(crashRes.body.recorded).toBe(true);
   });
 });
