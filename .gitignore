@@ -50,3 +50,6 @@ firebase-adminsdk*.json
 # Uploaded files
 /uploads
 
+# Local rotated admin credentials (NEVER commit)
+.admin_credentials.local.txt
+

@@ -289,7 +289,10 @@ export class AdminService implements OnModuleInit {
     if (status) where.status = status;
     return this.reportRepo.find({
       where,
-      relations: { reporter: true, reportedListing: true },
+      relations: {
+        reporter: true,
+        reportedListing: { user: true, city: true },
+      },
       order: { createdAt: 'DESC' },
       take: limit,
     });
@@ -321,7 +324,7 @@ export class AdminService implements OnModuleInit {
     if (users.length === 0) return [];
     const userIds = users.map((u) => u.id);
 
-    const [listingAgg, reviewAgg, meetingAgg] = await Promise.all([
+    const [listingAgg, reviewAgg, meetingAgg, reportAgg] = await Promise.all([
       this.dataSource
         .query(
           `SELECT user_id,
@@ -356,6 +359,25 @@ export class AdminService implements OnModuleInit {
           [userIds],
         )
         .catch(() => []),
+      this.dataSource
+        .query(
+          `SELECT uid AS user_id,
+                  COUNT(DISTINCT report_id)::int AS total,
+                  COUNT(DISTINCT report_id) FILTER (WHERE status <> 'resolved')::int AS pending
+           FROM (
+             SELECT r.id AS report_id, r.status, r.reported_user_id AS uid
+             FROM reports r
+             WHERE r.reported_user_id = ANY($1::uuid[])
+             UNION ALL
+             SELECT r.id AS report_id, r.status, l.user_id AS uid
+             FROM reports r
+             JOIN listings l ON l.id = r.reported_listing_id
+             WHERE l.user_id = ANY($1::uuid[])
+           ) rep
+           GROUP BY uid`,
+          [userIds],
+        )
+        .catch(() => []),
     ]);
 
     const listingMap = new Map<string, { total: number; active: number }>();
@@ -376,10 +398,18 @@ export class AdminService implements OnModuleInit {
     for (const r of meetingAgg) {
       meetingMap.set(r.user_id, Number(r.cnt || 0));
     }
+    const reportMap = new Map<string, { total: number; pending: number }>();
+    for (const r of reportAgg) {
+      reportMap.set(r.user_id, {
+        total: Number(r.total || 0),
+        pending: Number(r.pending || 0),
+      });
+    }
 
     return users.map((u) => {
       const lStat = listingMap.get(u.id);
       const rStat = reviewMap.get(u.id);
+      const repStat = reportMap.get(u.id);
       return {
         id: u.id,
         displayName: u.displayName,
@@ -395,6 +425,8 @@ export class AdminService implements OnModuleInit {
         exchangesCount: meetingMap.get(u.id) || 0,
         reviewsCount: rStat?.cnt || 0,
         averageRating: rStat?.avg ?? null,
+        reportsCount: repStat?.total || 0,
+        pendingReportsCount: repStat?.pending || 0,
         createdAt: u.createdAt,
       };
     });

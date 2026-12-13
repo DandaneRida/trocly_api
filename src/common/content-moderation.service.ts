@@ -13,7 +13,9 @@ export type ModerationCategory =
   | 'explosives'
   | 'counterfeit_or_stolen'
   | 'illicit_medical'
-  | 'illegal_or_harmful';
+  | 'illegal_or_harmful'
+  | 'cash_sale_spam'
+  | 'contact_spam';
 
 export interface ModerationVerdict {
   safe: boolean;
@@ -29,6 +31,7 @@ interface RulePattern {
   regex: RegExp;
   reasonFr: string;
   reasonAr: string;
+  listingOnly?: boolean;
 }
 
 const PROHIBITED_PATTERNS: RulePattern[] = [
@@ -70,6 +73,26 @@ const PROHIBITED_PATTERNS: RulePattern[] = [
     reasonFr:
       'Les médicaments soumis à prescription, poisons et produits biologiques illégaux sont interdits.',
     reasonAr: 'الأدوية الخاضعة لوصفة طبية والسموم والمواد غير القانونية محظورة.',
+  },
+  {
+    category: 'cash_sale_spam',
+    listingOnly: true,
+    regex:
+      /\b([àa]\s*vendre|en\s*vente\s*uniquement|vente\s*cash|prix\s*(fixe|ferme|n[ée]gociable)?\s*:?\s*\d+|\d{2,}\s*(dh|dhs|mad|dirhams?))\b|(للبيع|ثمن\s*البيع|السعر\s*:?\s*\d+|\d{2,}\s*درهم)/i,
+    reasonFr:
+      'Trocly est une plateforme 100 % troc : les annonces de vente en espèces ou avec prix fixe ne sont pas autorisées (utilisez l’échange ou la soulte).',
+    reasonAr:
+      'تروكلي منصة للمقايضة 100%: لا يُسمح بإعلانات البيع النقدي أو تحديد سعر ثابت.',
+  },
+  {
+    category: 'contact_spam',
+    listingOnly: true,
+    regex:
+      /(?:\+?212|00212|\b0)[\s.-]*[567](?:[\s.-]*\d){8}\b|\b(contactez[- ]?moi\s*sur\s*whatsapp|mon\s*num[ée]ro\s*:?\s*\d{4,})\b/i,
+    reasonFr:
+      'Pour votre sécurité, ne publiez pas de numéro de téléphone dans l’annonce : utilisez la messagerie sécurisée Trocly.',
+    reasonAr:
+      'لحمايتك، يرجى عدم نشر رقم الهاتف في الإعلان واستخدام الدردشة الآمنة داخل تروكلي.',
   },
 ];
 
@@ -167,7 +190,9 @@ export class ContentModerationService {
     }
 
     // Layer 1: Deterministic zero-latency multilingual safety classifier
+    const ctx = input.context || 'listing';
     for (const rule of PROHIBITED_PATTERNS) {
+      if (rule.listingOnly && ctx !== 'listing') continue;
       if (rule.regex.test(combined)) {
         const verdict: ModerationVerdict = {
           safe: false,
