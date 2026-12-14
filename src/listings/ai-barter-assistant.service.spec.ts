@@ -3,41 +3,41 @@ import { BadRequestException } from '@nestjs/common';
 import { AiBarterAssistantService } from './ai-barter-assistant.service';
 import { ListingStatus } from './listing.entity';
 
-describe('AiBarterAssistantService (Darija / Arabic / French barter search)', () => {
+describe('AiBarterAssistantService (Darija / Arabic / French strict barter search)', () => {
   const sampleListings = [
     {
-      id: 'l-casa-cap',
-      title: 'Casquette Nike noire',
-      titleAr: 'قبعة نايك سوداء',
+      id: 'l-sony-headphones',
+      title: 'Casque Sony WH-1000XM4 réduction de bruit',
+      titleAr: 'سماعات سوني بلوتوث',
       description: 'Très bon état',
       descriptionAr: 'حالة جيدة جداً',
-      category: 'Vêtements',
+      category: 'Électronique',
       condition: 'tres_bon',
       status: ListingStatus.ACTIVE,
-      photos: ['https://example.com/cap1.jpg'],
-      attributes: { wishes: ['Livre'], lat: 33.5731, lng: -7.5898 },
-      wishesAr: ['كتاب'],
-      city: { id: 4, name: 'Casablanca' },
-      user: { id: 'u-2', displayName: 'Youssef' },
-    },
-    {
-      id: 'l-meknes-cap',
-      title: 'Casquette Adidas vintage',
-      titleAr: 'قبعة أديداس',
-      description: 'Échange à Hamria',
-      descriptionAr: 'مقايضة في حمرية',
-      category: 'Vêtements',
-      condition: 'comme_neuf',
-      status: ListingStatus.ACTIVE,
-      photos: ['https://example.com/cap2.jpg'],
-      attributes: { wishes: ['Écouteurs'], lat: 33.895, lng: -5.548 },
-      wishesAr: ['سماعات'],
+      photos: ['https://example.com/sony.jpg'],
+      attributes: { wishes: ['Tablette', 'Casquette'], lat: 33.895, lng: -5.548 },
+      wishesAr: ['لوحة', 'قبعة'],
       city: { id: 1, name: 'Meknès' },
       user: { id: 'u-1', displayName: 'Salma' },
     },
     {
+      id: 'l-zara-jacket',
+      title: 'Veste Zara en cuir',
+      titleAr: 'سترة زارا جلدية',
+      description: 'Taille M, propre',
+      descriptionAr: 'مقاس متوسط',
+      category: 'Vêtements',
+      condition: 'comme_neuf',
+      status: ListingStatus.ACTIVE,
+      photos: [],
+      attributes: { wishes: ['Montre'] },
+      wishesAr: ['ساعة'],
+      city: { id: 1, name: 'Meknès' },
+      user: { id: 'u-2', displayName: 'Youssef' },
+    },
+    {
       id: 'l-meknes-bike',
-      title: 'Vélo VTT Rockrider',
+      title: 'Vélo VTT Decathlon',
       titleAr: 'دراجة جبلية',
       description: 'Bon état',
       descriptionAr: 'حالة جيدة',
@@ -45,8 +45,8 @@ describe('AiBarterAssistantService (Darija / Arabic / French barter search)', ()
       condition: 'bon',
       status: ListingStatus.ACTIVE,
       photos: [],
-      attributes: { wishes: ['Montre'] },
-      wishesAr: ['ساعة'],
+      attributes: { wishes: ['Casque Sony Bluetooth'] },
+      wishesAr: ['سماعات'],
       city: { id: 1, name: 'Meknès' },
       user: { id: 'u-3', displayName: 'Karim' },
     },
@@ -61,32 +61,31 @@ describe('AiBarterAssistantService (Darija / Arabic / French barter search)', ()
     service = new AiBarterAssistantService(mockRepo);
   });
 
-  it('finds nearby casquettes in French and prioritizes user city first', async () => {
-    const res = await service.chat({
-      message: 'Je veux troquer avec une casquette proche de moi',
-      userCity: 'Meknès',
-      userLat: 33.8935,
-      userLng: -5.5473,
-    });
-
-    expect(res.language).toBe('fr');
-    expect(res.listings).toHaveLength(2);
-    expect(res.listings[0].id).toBe('l-meknes-cap');
-    expect(res.listings[0].sameCity).toBe(true);
-    expect(res.listings[0].distanceKm).toBeLessThan(2);
-    expect(res.reply).toContain('Meknès');
-  });
-
-  it('understands Moroccan Darija in Arabic script ("بغيت نبدل مع شي كاسكيطة قريبة ليا") and replies in Darija', async () => {
-    const res = await service.chat({
+  it('returns 0 listings (no false positives on Casque, wishes, or Vêtements category) when no casquette exists', async () => {
+    const resDarija = await service.chat({
       message: 'بغيت نبدل مع شي كاسكيطة قريبة ليا',
       userCity: 'Meknès',
     });
+    expect(resDarija.language).toBe('darija');
+    expect(resDarija.listings).toHaveLength(0);
+    expect(resDarija.reply).toContain('ما كاين حتى إعلان');
 
-    expect(res.language).toBe('darija');
-    expect(res.listings).toHaveLength(2);
-    expect(res.listings[0].id).toBe('l-meknes-cap');
-    expect(res.reply).toContain('مكناس');
+    const resFr = await service.chat({
+      message: 'Je veux troquer avec une casquette proche de moi',
+      userCity: 'Meknès',
+    });
+    expect(resFr.language).toBe('fr');
+    expect(resFr.listings).toHaveLength(0);
+    expect(resFr.reply).toContain('aucune annonce');
+  });
+
+  it('still finds Casque Sony when user searches for "كاسك" or "casque" (and does not match Velo whose wish mentions Casque)', async () => {
+    const res = await service.chat({
+      message: 'بغيت شي كاسك قريب ليا فمكناس',
+      userCity: 'Meknès',
+    });
+    expect(res.listings).toHaveLength(1);
+    expect(res.listings[0].id).toBe('l-sony-headphones');
   });
 
   it('understands Latin Darija / Arabizi ("bghit ntroki m3a pikala f meknes")', async () => {
@@ -101,16 +100,58 @@ describe('AiBarterAssistantService (Darija / Arabic / French barter search)', ()
     expect(res.listings[0].id).toBe('l-meknes-bike');
   });
 
-  it('understands Modern Standard Arabic ("أريد مقايضة قبعة في الدار البيضاء")', async () => {
+  it('supports broad category queries like "شنو كاين للإلكترونيات قريب مني؟"', async () => {
     const res = await service.chat({
-      message: 'أريد مقايضة قبعة في الدار البيضاء',
+      message: 'شنو كاين للإلكترونيات قريب مني؟',
       userCity: 'Meknès',
     });
 
-    expect(res.language).toBe('ar');
-    expect(res.effectiveCity).toBe('Casablanca');
-    expect(res.listings[0].id).toBe('l-casa-cap');
-    expect(res.reply).toContain('الدار البيضاء');
+    expect(res.listings).toHaveLength(1);
+    expect(res.listings[0].id).toBe('l-sony-headphones');
+  });
+
+  it('prioritizes same-city matches first when matching items exist across cities', async () => {
+    const repoWithCaps: any = {
+      find: jest.fn(async () => [
+        {
+          id: 'cap-casa',
+          title: 'Casquette Nike noire',
+          titleAr: 'قبعة نايك',
+          description: '',
+          category: 'Vêtements',
+          condition: 'bon',
+          status: ListingStatus.ACTIVE,
+          photos: [],
+          attributes: { lat: 33.5731, lng: -7.5898 },
+          city: { id: 4, name: 'Casablanca' },
+          user: { id: 'u-4', displayName: 'Omar' },
+        },
+        {
+          id: 'cap-meknes',
+          title: 'Casquette Adidas',
+          titleAr: 'قبعة أديداس',
+          description: '',
+          category: 'Vêtements',
+          condition: 'bon',
+          status: ListingStatus.ACTIVE,
+          photos: [],
+          attributes: { lat: 33.895, lng: -5.548 },
+          city: { id: 1, name: 'Meknès' },
+          user: { id: 'u-5', displayName: 'Nadia' },
+        },
+      ]),
+    };
+    const svc = new AiBarterAssistantService(repoWithCaps);
+    const res = await svc.chat({
+      message: 'Je veux troquer avec une casquette proche de moi',
+      userCity: 'Meknès',
+      userLat: 33.8935,
+      userLng: -5.5473,
+    });
+
+    expect(res.listings).toHaveLength(2);
+    expect(res.listings[0].id).toBe('cap-meknes');
+    expect(res.listings[0].sameCity).toBe(true);
   });
 
   it('rejects empty payload without message or audio', async () => {

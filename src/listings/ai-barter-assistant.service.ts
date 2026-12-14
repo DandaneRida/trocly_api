@@ -9,7 +9,7 @@ export type AssistantLanguage = 'darija' | 'ar' | 'fr';
 export interface ExtractedBarterIntent {
   transcript: string;
   language: AssistantLanguage;
-  intent: 'search_item' | 'browse_nearby' | 'general_help';
+  intent: 'search_item' | 'search_category' | 'browse_nearby' | 'general_help';
   keywordsFr: string[];
   keywordsAr: string[];
   offeredItem: string;
@@ -50,33 +50,50 @@ const CITY_CENTERS: Record<string, { canonical: string; ar: string; lat: number;
   'تطوان': { canonical: 'Tétouan', ar: 'تطوان', lat: 35.5785, lng: -5.3684 },
 };
 
+/**
+ * Strict whole-word synonym table (never matches substrings like "كاسك" inside "كاسكيطة" or "casque" inside "casquette").
+ */
 const DARIJA_SYNONYMS: Array<{
-  match: RegExp;
-  fr: string[];
-  ar: string[];
+  wordsFr: string[];
+  wordsAr: string[];
 }> = [
-  { match: /casquette|kaskita|kasketa|كاسكيط|كاسكيطة|قبعة|طاقية|chapeau/i, fr: ['casquette', 'chapeau'], ar: ['قبعة', 'كاسكيطة'] },
-  { match: /sberdila|sbardila|سبرديلة|حذاء|chaussure|basket|sneaker|nike|adidas/i, fr: ['chaussures', 'baskets', 'sneakers'], ar: ['حذاء', 'سبرديلة'] },
-  { match: /pikala|bikala|بيكالا|بشكليت|دراجة|v[ée]lo|vtt|bicyclette/i, fr: ['vélo', 'vtt'], ar: ['دراجة'] },
-  { match: /tilifon|telefon|تلفون|تيليفون|هاتف|t[ée]l[ée]phone|iphone|samsung|smartphone/i, fr: ['téléphone', 'smartphone', 'iphone', 'samsung'], ar: ['هاتف'] },
-  { match: /tablette|tablit|طابليط|لوحة|ipad/i, fr: ['tablette', 'ipad'], ar: ['لوحة', 'تابلت'] },
-  { match: /pc|laptop|ordinateur|بيسي|حاسوب|macbook/i, fr: ['pc', 'ordinateur', 'laptop', 'macbook'], ar: ['حاسوب'] },
-  { match: /casque|kask|كاسك|سماعات|[ée]couteurs|airpods/i, fr: ['casque', 'écouteurs', 'airpods'], ar: ['سماعات'] },
-  { match: /ktab|ktouba|كتاب|كتب|رواية|livre|roman|manga/i, fr: ['livre', 'roman', 'manga'], ar: ['كتاب', 'رواية'] },
-  { match: /magana|montre|ساعة|مكانة|smartwatch/i, fr: ['montre'], ar: ['ساعة'] },
-  { match: /sac|sak|صاك|حقيبة|cartable/i, fr: ['sac'], ar: ['حقيبة'] },
-  { match: /veste|manteau|تريكو|جاكيط|سترة|ملابس/i, fr: ['veste', 'manteau'], ar: ['سترة', 'ملابس'] },
-  { match: /ps4|ps5|playstation|بلاي|بلايستيشن|console|manette/i, fr: ['ps4', 'ps5', 'playstation', 'console'], ar: ['بلايستيشن'] },
+  { wordsFr: ['casquette', 'kaskita', 'kasketa'], wordsAr: ['كاسكيطة', 'كاسكيط', 'قبعة', 'طاقية'] },
+  { wordsFr: ['chaussure', 'basket', 'sneaker', 'sberdila', 'sbardila'], wordsAr: ['سبرديلة', 'حذاء', 'أحذية'] },
+  { wordsFr: ['velo', 'vtt', 'bicyclette', 'pikala', 'bikala'], wordsAr: ['بيكالا', 'بشكليت', 'دراجة'] },
+  { wordsFr: ['telephone', 'smartphone', 'iphone', 'samsung', 'tilifon', 'telefon'], wordsAr: ['تلفون', 'تيليفون', 'هاتف'] },
+  { wordsFr: ['tablette', 'ipad', 'tablit'], wordsAr: ['طابليط', 'لوحة', 'تابلت'] },
+  { wordsFr: ['pc', 'ordinateur', 'laptop', 'macbook'], wordsAr: ['بيسي', 'حاسوب'] },
+  { wordsFr: ['casque', 'kask', 'ecouteur', 'airpods'], wordsAr: ['كاسك', 'سماعات', 'سماعة'] },
+  { wordsFr: ['livre', 'roman', 'manga', 'ktab', 'ktouba'], wordsAr: ['كتاب', 'كتب', 'رواية'] },
+  { wordsFr: ['montre', 'smartwatch', 'magana'], wordsAr: ['ساعة', 'مكانة'] },
+  { wordsFr: ['sac', 'sak', 'cartable'], wordsAr: ['صاك', 'حقيبة'] },
+  { wordsFr: ['veste', 'manteau', 'blouson'], wordsAr: ['جاكيط', 'سترة', 'معطف'] },
+  { wordsFr: ['ps4', 'ps5', 'playstation', 'console', 'xbox'], wordsAr: ['بلايستيشن', 'بلاي'] },
+  { wordsFr: ['appareil photo', 'camera', 'canon', 'nikon'], wordsAr: ['كاميرا', 'آلة تصوير'] },
+];
+
+const CATEGORY_PATTERNS: Array<{ canonical: string; regex: RegExp }> = [
+  { canonical: 'Électronique', regex: /(?:^|[^\p{L}])(?:[فبل]?ال|لل|[فبل])?([ée]lectroniques?|tech|إلكترونيات|الكترونيات)(?:$|[^\p{L}])/iu },
+  { canonical: 'Vêtements', regex: /(?:^|[^\p{L}])(?:[فبل]?ال|لل|[فبل])?(v[êe]tements?|habits?|ملابس|حوايج)(?:$|[^\p{L}])/iu },
+  { canonical: 'Sport', regex: /(?:^|[^\p{L}])(?:[فبل]?ال|لل|[فبل])?(sports?|رياضة)(?:$|[^\p{L}])/iu },
+  { canonical: 'Livres', regex: /(?:^|[^\p{L}])(?:[فبل]?ال|لل|[فبل])?(livres?|lecture|كتب)(?:$|[^\p{L}])/iu },
+  { canonical: 'Maison', regex: /(?:^|[^\p{L}])(?:[فبل]?ال|لل|[فبل])?(maison|meubles?|منزل|أثاث)(?:$|[^\p{L}])/iu },
+  { canonical: 'Bricolage', regex: /(?:^|[^\p{L}])(?:[فبل]?ال|لل|[فبل])?(bricolage|outils?|أدوات)(?:$|[^\p{L}])/iu },
+  { canonical: 'Véhicules', regex: /(?:^|[^\p{L}])(?:[فبل]?ال|لل|[فبل])?(v[ée]hicules?|مركبات)(?:$|[^\p{L}])/iu },
 ];
 
 const STOP_WORDS = new Set([
-  'je', 'veux', ' voudrais', 'voudrais', 'troquer', 'trocker', 'echanger', 'échanger',
-  'avec', 'contre', 'une', 'un', 'des', 'les', 'le', 'la', 'mon', 'ma', 'mes',
-  'proche', 'pres', 'près', 'moi', 'dans', 'sur', 'cherche', 'recherche', 'trouver',
-  'est', 'que', 'qui', 'quoi', 'pour', 'bghit', 'nbadel', 'ntroki', 'ntrocki', 'm3a',
-  'chi', 'qrib', 'qriba', 'liya', 'lia', 'wach', 'kayn', 'kayna', 'dyal', 'dial',
-  'بغيت', 'نبدل', 'نتروكي', 'مع', 'شي', 'قريب', 'قريبة', 'ليا', 'واش', 'كاين', 'كاينة',
-  'أريد', 'اريد', 'مقايضة', 'تبادل', 'ابحث', 'أبحث', 'عن', 'مني', 'في', 'بـ',
+  'je', 'veux', 'voudrais', 'aimerais', 'troquer', 'trocker', 'troc', 'echanger',
+  'echange', 'avec', 'contre', 'une', 'un', 'des', 'les', 'le', 'la', 'mon', 'ma',
+  'mes', 'proche', 'proches', 'pres', 'autour', 'moi', 'dans', 'sur', 'cherche',
+  'recherche', 'trouver', 'est', 'que', 'qui', 'quoi', 'quels', 'quelles', 'quel',
+  'quelle', 'pour', 'montre', 'montrer', 'liste', 'lister', 'disponible', 'disponibles',
+  'objet', 'objets', 'annonce', 'annonces', 'ville', 'bghit', 'nbadel', 'ntroki',
+  'ntrocki', 'm3a', 'chi', 'qrib', 'qriba', 'qrab', 'liya', 'lia', 'wach', 'kayn',
+  'kayna', 'kaynin', 'dyal', 'dial', 'chno', 'ach', 'haja',
+  'بغيت', 'نبدل', 'نتروكي', 'مع', 'شي', 'قريب', 'قريبة', 'قراب', 'ليا', 'مني', 'واش',
+  'كاين', 'كاينة', 'كاينين', 'ديال', 'شنو', 'اش', 'حاجة', 'أريد', 'اريد', 'مقايضة',
+  'تبادل', 'ابحث', 'أبحث', 'عن', 'في', 'ف', 'اعرض', 'لي', 'هل', 'توجد', 'يوجد', 'حدايا',
 ]);
 
 @Injectable()
@@ -99,11 +116,48 @@ export class AiBarterAssistantService {
     return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   }
 
-  private stemWord(raw: string): string {
+  private escapeRegex(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  private normalizeFrWord(raw: string): string {
     const clean = this.stripAccents(raw.toLowerCase().trim());
-    if (clean.length > 4 && clean.endsWith('es')) return clean.slice(0, -2);
+    if (clean.length > 4 && clean.endsWith('aux')) return clean;
     if (clean.length > 3 && clean.endsWith('s')) return clean.slice(0, -1);
     return clean;
+  }
+
+  /**
+   * Whole-word French/Latin match (singular or plural -s/-x).
+   * Prevents "casque" from matching "casquette", and "cap" from matching "capable".
+   */
+  matchesWholeWordFr(haystackNorm: string, rawTerm: string): boolean {
+    const base = this.normalizeFrWord(rawTerm);
+    if (base.length < 2 || !haystackNorm) return false;
+    const esc = this.escapeRegex(base);
+    const re = new RegExp(`(?:^|[^a-z0-9])${esc}[sx]?(?:$|[^a-z0-9])`, 'i');
+    return re.test(haystackNorm);
+  }
+
+  /**
+   * Whole-word Arabic/Darija match (optional prefixes فـ / بـ / لـ / ال and plural ات).
+   * Prevents "كاسك" from matching "كاسكيطة".
+   */
+  matchesWholeWordAr(haystack: string, rawTerm: string): boolean {
+    const clean = rawTerm.trim().replace(/^(ال|لل|بال|فال)/, '');
+    if (clean.length < 2 || !haystack) return false;
+    const baseNoTa = clean.endsWith('ة') && clean.length > 3 ? clean.slice(0, -1) : clean;
+    const escFull = this.escapeRegex(clean);
+    const escStem = this.escapeRegex(baseNoTa);
+    const pattern =
+      baseNoTa !== clean
+        ? `(?:${escFull}|${escStem}(?:ة|ات)?)`
+        : `(?:${escFull}(?:ة|ات)?)`;
+    const re = new RegExp(
+      `(?:^|[^\\p{L}\\p{N}])(?:[فبل]?ال|[فبل])?${pattern}(?:$|[^\\p{L}\\p{N}])`,
+      'u',
+    );
+    return re.test(haystack);
   }
 
   private haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -124,7 +178,10 @@ export class AiBarterAssistantService {
     const noAccent = this.stripAccents(trimmed);
     if (CITY_CENTERS[noAccent]) return CITY_CENTERS[noAccent].canonical;
     for (const [key, val] of Object.entries(CITY_CENTERS)) {
-      if (trimmed.includes(key) || noAccent.includes(this.stripAccents(key))) {
+      const kNo = this.stripAccents(key);
+      if (/[\u0600-\u06FF]/.test(key)) {
+        if (this.matchesWholeWordAr(trimmed, key)) return val.canonical;
+      } else if (this.matchesWholeWordFr(noAccent, kNo)) {
         return val.canonical;
       }
     }
@@ -141,26 +198,62 @@ export class AiBarterAssistantService {
   detectLanguageFromText(text: string): AssistantLanguage {
     const t = (text || '').trim();
     const darijaMarkers =
-      /\b(bghit|nbadel|ntroki|ntrocki|m3a|qrib|qriba|liya|wach|kayn|kayna|ch7al|dial|dyal|fin|kifach|salam\s+khoya|kaskita|sberdila|pikala)\b|(بغيت|نبدل|نتروكي|قريب\s*ليا|ديال|واش|كاين|كاينة|فمكناس|فكازا|شنو|عفاك|كاسكيطة|سبرديلة|بيكالا)/i;
+      /\b(bghit|nbadel|ntroki|ntrocki|m3a|qrib|qriba|liya|wach|kayn|kayna|ch7al|dial|dyal|fin|kifach|salam\s+khoya|kaskita|sberdila|pikala)\b|(بغيت|نبدل|نتروكي|قريب\s*ليا|قريبة\s*ليا|ديال|واش|كاين|كاينة|فمكناس|فكازا|شنو|عفاك|كاسكيطة|سبرديلة|بيكالا)/i;
     if (darijaMarkers.test(t)) return 'darija';
     if (/[\u0600-\u06FF]/.test(t)) return 'ar';
     return 'fr';
   }
 
+  private expandStrictSynonyms(frList: string[], arList: string[]): { fr: string[]; ar: string[] } {
+    const outFr = new Set(frList.map((w) => this.normalizeFrWord(w)).filter((w) => w.length >= 2));
+    const outAr = new Set(arList.map((w) => w.trim()).filter((w) => w.length >= 2));
+
+    for (const entry of DARIJA_SYNONYMS) {
+      const hitFr = entry.wordsFr.some((syn) =>
+        Array.from(outFr).some((k) => this.normalizeFrWord(syn) === k),
+      );
+      const hitAr = entry.wordsAr.some((syn) =>
+        Array.from(outAr).some((k) => this.matchesWholeWordAr(k, syn) || this.matchesWholeWordAr(syn, k)),
+      );
+      if (hitFr || hitAr) {
+        entry.wordsFr.forEach((w) => outFr.add(this.normalizeFrWord(w)));
+        entry.wordsAr.forEach((w) => outAr.add(w));
+      }
+    }
+    return {
+      fr: Array.from(outFr).slice(0, 8),
+      ar: Array.from(outAr).slice(0, 8),
+    };
+  }
+
   extractIntentFallback(rawMessage: string): ExtractedBarterIntent {
     const msg = (rawMessage || '').trim();
     const language = this.detectLanguageFromText(msg);
+    const noAccentMsg = this.stripAccents(msg.toLowerCase());
 
     let requestedCity = '';
-    const lower = msg.toLowerCase();
-    const noAccent = this.stripAccents(lower);
     for (const [key, info] of Object.entries(CITY_CENTERS)) {
-      const kNo = this.stripAccents(key);
-      if (
-        lower.includes(key) ||
-        (kNo.length >= 3 && new RegExp(`(^|\\s|f|ف)${kNo}(\\b|$)`, 'i').test(noAccent))
-      ) {
-        requestedCity = info.canonical;
+      if (/[\u0600-\u06FF]/.test(key)) {
+        if (this.matchesWholeWordAr(msg, key)) {
+          requestedCity = info.canonical;
+          break;
+        }
+      } else {
+        const kNo = this.stripAccents(key);
+        if (
+          this.matchesWholeWordFr(noAccentMsg, kNo) ||
+          new RegExp(`(?:^|\\s)f${this.escapeRegex(kNo)}(?:$|\\b)`, 'i').test(noAccentMsg)
+        ) {
+          requestedCity = info.canonical;
+          break;
+        }
+      }
+    }
+
+    let detectedCategory = '';
+    for (const cat of CATEGORY_PATTERNS) {
+      if (cat.regex.test(msg)) {
+        detectedCategory = cat.canonical;
         break;
       }
     }
@@ -168,50 +261,71 @@ export class AiBarterAssistantService {
     const keywordsFr = new Set<string>();
     const keywordsAr = new Set<string>();
 
+    // Whole-word synonym lookup on message
     for (const syn of DARIJA_SYNONYMS) {
-      if (syn.match.test(msg)) {
-        syn.fr.forEach((w) => keywordsFr.add(w));
-        syn.ar.forEach((w) => keywordsAr.add(w));
+      const hitFr = syn.wordsFr.some((w) => this.matchesWholeWordFr(noAccentMsg, w));
+      const hitAr = syn.wordsAr.some((w) => this.matchesWholeWordAr(msg, w));
+      if (hitFr || hitAr) {
+        syn.wordsFr.forEach((w) => keywordsFr.add(this.normalizeFrWord(w)));
+        syn.wordsAr.forEach((w) => keywordsAr.add(w));
       }
     }
 
     const rawTokens = msg
       .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
       .split(/\s+/)
-      .map((w) => w.trim().toLowerCase())
-      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w) && !STOP_WORDS.has(this.stripAccents(w)));
+      .map((w) => w.trim())
+      .filter((w) => w.length >= 2);
 
     for (const tok of rawTokens) {
-      if (CITY_CENTERS[tok] || CITY_CENTERS[this.stripAccents(tok)]) continue;
+      const lowerTok = tok.toLowerCase();
+      const normTok = this.stripAccents(lowerTok);
+      if (STOP_WORDS.has(lowerTok) || STOP_WORDS.has(normTok)) continue;
+      if (CITY_CENTERS[lowerTok] || CITY_CENTERS[normTok]) continue;
+      if (/^f[a-z]{3,}$/.test(normTok) && CITY_CENTERS[normTok.slice(1)]) continue;
+      if (/^ف[\u0600-\u06FF]{2,}$/.test(tok) && CITY_CENTERS[tok.slice(1)]) continue;
+      if (CATEGORY_PATTERNS.some((c) => c.regex.test(tok))) continue;
+
       if (/[\u0600-\u06FF]/.test(tok)) {
-        keywordsAr.add(tok);
-      } else {
-        keywordsFr.add(tok);
+        const strippedPrefix = tok.replace(/^(ال|لل|بال|فال)/, '');
+        if (!STOP_WORDS.has(strippedPrefix) && strippedPrefix.length >= 2) {
+          keywordsAr.add(strippedPrefix);
+        }
+      } else if (normTok.length >= 3) {
+        keywordsFr.add(this.normalizeFrWord(normTok));
       }
     }
+
+    const expanded = this.expandStrictSynonyms(
+      Array.from(keywordsFr),
+      Array.from(keywordsAr),
+    );
 
     const nearMe =
       /proche|pr[èe]s|autour|qrib|قريب|بالقرب|حدايا/i.test(msg) || Boolean(requestedCity);
 
+    const hasKeywords = expanded.fr.length > 0 || expanded.ar.length > 0;
     const isGreetingOrHelp =
-      keywordsFr.size === 0 &&
-      keywordsAr.size === 0 &&
+      !hasKeywords &&
+      !detectedCategory &&
       /^(salam|bonjour|salut|hello|مرحبا|السلام|كفاش|comment|aide|help)\b/i.test(msg);
 
-    const intent: ExtractedBarterIntent['intent'] = isGreetingOrHelp
-      ? 'general_help'
-      : keywordsFr.size === 0 && keywordsAr.size === 0
-        ? 'browse_nearby'
-        : 'search_item';
+    const intent: ExtractedBarterIntent['intent'] = hasKeywords
+      ? 'search_item'
+      : detectedCategory
+        ? 'search_category'
+        : isGreetingOrHelp
+          ? 'general_help'
+          : 'browse_nearby';
 
     return {
       transcript: msg,
       language,
       intent,
-      keywordsFr: Array.from(keywordsFr).slice(0, 6),
-      keywordsAr: Array.from(keywordsAr).slice(0, 6),
+      keywordsFr: expanded.fr,
+      keywordsAr: expanded.ar,
       offeredItem: '',
-      category: '',
+      category: detectedCategory,
       requestedCity,
       nearMe,
       conversationalReply: '',
@@ -238,20 +352,24 @@ export class AiBarterAssistantService {
       : '';
 
     const systemInstruction = [
-      'You are "Trocly AI", the warm, smart barter assistant for Trocly Morocco (100% item-for-item swapping, zero cash prices, QR-verified safe meetings).',
-      'Users speak or write in Moroccan Darija (Arabic script OR Latin/Arabizi like "bghit ntroki m3a casquette"), Modern Standard Arabic, or French (or mixed Darija-French).',
-      'If an audio clip is provided, listen carefully and transcribe accurately what the user said into "transcript".',
-      'Extract search parameters so we can query our PostgreSQL listings database:',
+      'You are "Trocly AI", the precise barter search assistant for Trocly Morocco (100% item-for-item swapping, zero cash prices).',
+      'Users speak or write in Moroccan Darija (Arabic script OR Latin/Arabizi like "bghit ntroki m3a casquette"), Modern Standard Arabic, or French.',
+      'If an audio clip is provided, transcribe accurately what the user said into "transcript".',
+      'STRICT EXTRACTION RULES (avoid false positive search matches!):',
       '- "language": "darija" if Moroccan Darija (Arabic or Latin script), "ar" if Modern Standard Arabic, "fr" if French.',
-      '- "intent": "search_item" if looking for a specific item/category to swap, "browse_nearby" if asking what is available nearby without naming an item, or "general_help" if greeting or asking how Trocly/QR/cycles work.',
-      '- "keywordsFr": 1 to 5 singular French nouns matching the item the user wants to find/swap (e.g. if user says "كاسكيطة" or "kaskita" or "casquettes", output ["casquette", "chapeau"]). Empty array if general_help/browse_nearby.',
-      '- "keywordsAr": 1 to 5 Arabic/Darija nouns for the same item (e.g. ["قبعة", "كاسكيطة"]).',
-      '- "offeredItem": item the user says they own/offer in exchange, if any, else "".',
-      '- "category": one of "Vêtements"|"Électronique"|"Maison"|"Véhicules"|"Sport"|"Livres"|"Bricolage"|"".',
+      '- "intent":',
+      '  * "search_item" when the user asks for a SPECIFIC product/object (e.g. casquette, vélo, iPhone, casque, livre, baskets).',
+      '  * "search_category" ONLY when the user asks for a broad category without a specific object (e.g. "شنو كاين للإلكترونيات؟", "montre-moi les vêtements").',
+      '  * "browse_nearby" ONLY when asking what is nearby without naming any object or category.',
+      '  * "general_help" when greeting or asking how Trocly works.',
+      '- "keywordsFr": ONLY exact French nouns for the requested specific object (1 to 3 words max, singular, NO broad hypernyms, NO English words, NO neighboring items! Example: for "casquette"/"كاسكيطة"/"kaskita", output ONLY ["casquette"] — NEVER "casque", NEVER "vêtement", NEVER "cap", NEVER "chapeau"). Empty [] if intent is not "search_item".',
+      '- "keywordsAr": ONLY exact Arabic/Darija nouns for the requested specific object (e.g. ["كاسكيطة", "قبعة"]). Empty [] if intent is not "search_item".',
+      '- "offeredItem": item the user explicitly says they OWN and want to give away (e.g. "j\'ai un livre et je veux une casquette" -> offeredItem="livre", keywordsFr=["casquette"]). Empty "" if they only name what they want.',
+      '- "category": set ONLY when intent is "search_category" (one of "Vêtements"|"Électronique"|"Maison"|"Véhicules"|"Sport"|"Livres"|"Bricolage"), else "".',
       '- "requestedCity": canonical Moroccan city name ("Meknès","Fès","Rabat","Casablanca","Marrakech","Tanger","Agadir","Oujda","Kénitra","Tétouan") ONLY if explicitly mentioned by the user, else "".',
-      '- "nearMe": true if user asks for items near them ("proche de moi", "قريب ليا", "قريب مني", "حدايا") or names a city.',
-      '- "conversationalReply": if intent is "general_help", write a helpful, concise 2-sentence answer in the EXACT language/dialect of the user (use natural Moroccan Darija in Arabic script if they spoke/wrote Darija!). Otherwise write a short 1-sentence friendly intro in their exact language without inventing listing counts.',
-      'Reply ONLY with valid JSON matching: {"transcript":string,"language":"darija"|"ar"|"fr","intent":"search_item"|"browse_nearby"|"general_help","keywordsFr":string[],"keywordsAr":string[],"offeredItem":string,"category":string,"requestedCity":string,"nearMe":boolean,"conversationalReply":string}',
+      '- "nearMe": true if user asks for items near them or names a city.',
+      '- "conversationalReply": helpful 1-2 sentence reply in the user\'s language if intent is "general_help", else "".',
+      'Reply ONLY valid JSON: {"transcript":string,"language":"darija"|"ar"|"fr","intent":"search_item"|"search_category"|"browse_nearby"|"general_help","keywordsFr":string[],"keywordsAr":string[],"offeredItem":string,"category":string,"requestedCity":string,"nearMe":boolean,"conversationalReply":string}',
     ].join('\n');
 
     const parts: any[] = [];
@@ -287,7 +405,7 @@ export class AiBarterAssistantService {
             systemInstruction: { parts: [{ text: systemInstruction }] },
             contents: [{ role: 'user', parts }],
             generationConfig: {
-              temperature: 0.2,
+              temperature: 0.1,
               responseMimeType: 'application/json',
             },
           }),
@@ -311,19 +429,28 @@ export class AiBarterAssistantService {
             ? p.language
             : this.detectLanguageFromText(String(p.transcript || dto.message || ''));
 
+        const rawIntent = p.intent;
+        const intent: ExtractedBarterIntent['intent'] =
+          rawIntent === 'general_help' ||
+          rawIntent === 'browse_nearby' ||
+          rawIntent === 'search_category'
+            ? rawIntent
+            : 'search_item';
+
+        const kFr = Array.isArray(p.keywordsFr)
+          ? p.keywordsFr.map((w: any) => String(w || '').trim().toLowerCase()).filter((w: string) => w.length >= 2).slice(0, 5)
+          : [];
+        const kAr = Array.isArray(p.keywordsAr)
+          ? p.keywordsAr.map((w: any) => String(w || '').trim()).filter((w: string) => w.length >= 2).slice(0, 5)
+          : [];
+        const expanded = this.expandStrictSynonyms(kFr, kAr);
+
         return {
           transcript: String(p.transcript || dto.message || '').trim(),
           language: lang,
-          intent:
-            p.intent === 'general_help' || p.intent === 'browse_nearby'
-              ? p.intent
-              : 'search_item',
-          keywordsFr: Array.isArray(p.keywordsFr)
-            ? p.keywordsFr.map((w: any) => String(w || '').trim().toLowerCase()).filter(Boolean).slice(0, 6)
-            : [],
-          keywordsAr: Array.isArray(p.keywordsAr)
-            ? p.keywordsAr.map((w: any) => String(w || '').trim()).filter(Boolean).slice(0, 6)
-            : [],
+          intent,
+          keywordsFr: expanded.fr,
+          keywordsAr: expanded.ar,
           offeredItem: String(p.offeredItem || '').trim(),
           category: String(p.category || '').trim(),
           requestedCity: this.resolveCanonicalCity(String(p.requestedCity || '')),
@@ -353,19 +480,20 @@ export class AiBarterAssistantService {
     if (!extracted) {
       if (hasAudio && !hasText) {
         throw new BadRequestException(
-          "La reconnaissance vocale IA est temporairement indisponible. Réessayez ou écrivez votre message.",
+          'La reconnaissance vocale IA est temporairement indisponible. Réessayez ou écrivez votre message.',
         );
       }
       extracted = this.extractIntentFallback(dto.message || '');
-    }
-
-    // Merge fallback synonyms so Darija terms always match French/Arabic DB listings
-    if (extracted.transcript) {
+    } else if (
+      extracted.intent === 'search_item' &&
+      extracted.keywordsFr.length === 0 &&
+      extracted.keywordsAr.length === 0 &&
+      extracted.transcript
+    ) {
+      // Only fall back to deterministic keyword extraction if Gemini returned search_item with empty keywords
       const fb = this.extractIntentFallback(extracted.transcript);
-      const mergedFr = new Set([...extracted.keywordsFr, ...fb.keywordsFr]);
-      const mergedAr = new Set([...extracted.keywordsAr, ...fb.keywordsAr]);
-      extracted.keywordsFr = Array.from(mergedFr).slice(0, 8);
-      extracted.keywordsAr = Array.from(mergedAr).slice(0, 8);
+      extracted.keywordsFr = fb.keywordsFr;
+      extracted.keywordsAr = fb.keywordsAr;
       if (!extracted.requestedCity && fb.requestedCity) {
         extracted.requestedCity = fb.requestedCity;
       }
@@ -376,13 +504,18 @@ export class AiBarterAssistantService {
     );
     const lang = extracted.language;
 
-    if (extracted.intent === 'general_help' && extracted.keywordsFr.length === 0 && extracted.keywordsAr.length === 0) {
+    if (
+      extracted.intent === 'general_help' &&
+      extracted.keywordsFr.length === 0 &&
+      extracted.keywordsAr.length === 0 &&
+      !extracted.category
+    ) {
       const defaultHelp =
         lang === 'darija'
-          ? 'مرحبا بيك فتروكلي! قول ليا شنو بغيتي تبدل (بالكتابة ولا بالصوت، بحال: "بغيت نبدل مع شي كاسكيطة قريبة ليا") وغادي نجبد ليك كاع العروض القراب ليك بلا فلوس.'
+          ? 'مرحبا بيك فتروكلي! قول ليا شنو بغيتي تبدل (بالكتابة ولا بالصوت، بحال: "بغيت نبدل مع شي كاسكيطة قريبة ليا") وغادي نجبد ليك غير الإعلانات الحقيقية لي مطابقة فالتطبيق.'
           : lang === 'ar'
-            ? 'مرحباً بك في تروكلي! أخبرني كتابةً أو صوتياً بما تود مقايضته (مثلاً: "أريد مقايضة قبعة قريبة مني") وسأعرض لك الإعلانات القريبة منك.'
-            : 'Bienvenue sur l’assistant Trocly ! Dites-moi à l’écrit ou par message vocal ce que vous cherchez à troquer (ex. « Je veux troquer avec une casquette proche de moi ») et je vous liste les annonces près de vous.';
+            ? 'مرحباً بك في تروكلي! أخبرني كتابةً أو صوتياً بما تود مقايضته وسأعرض لك الإعلانات المطابقة بدقة بالقرب منك.'
+            : 'Bienvenue sur l’assistant Trocly ! Dites-moi à l’écrit ou par message vocal ce que vous cherchez à troquer et je chercherai les annonces exactes disponibles près de vous.';
 
       return {
         reply: extracted.conversationalReply || defaultHelp,
@@ -396,7 +529,6 @@ export class AiBarterAssistantService {
       };
     }
 
-    // Query active listings and rank by keyword match + proximity
     const allActive = await this.listingRepo.find({
       where: { status: ListingStatus.ACTIVE },
       relations: { user: true, city: true },
@@ -404,13 +536,13 @@ export class AiBarterAssistantService {
       take: 250,
     });
 
-    const frStems = extracted.keywordsFr
-      .map((w) => this.stemWord(w))
-      .filter((w) => w.length >= 2);
-    const arTerms = extracted.keywordsAr
-      .map((w) => w.trim())
-      .filter((w) => w.length >= 2);
-    const hasSearchTerms = frStems.length > 0 || arTerms.length > 0;
+    const frTerms = extracted.keywordsFr.filter((w) => w.length >= 2);
+    const arTerms = extracted.keywordsAr.filter((w) => w.length >= 2);
+    const isSpecificItemSearch =
+      extracted.intent === 'search_item' || frTerms.length > 0 || arTerms.length > 0;
+    const isCategoryOnlySearch =
+      !isSpecificItemSearch &&
+      (extracted.intent === 'search_category' || Boolean(extracted.category));
 
     const scored: Array<{
       listing: Listing;
@@ -426,40 +558,49 @@ export class AiBarterAssistantService {
       const catNorm = this.stripAccents((item.category || '').toLowerCase());
       const titleAr = item.titleAr || '';
       const descAr = item.descriptionAr || '';
-      const wishesFr = Array.isArray(item.attributes?.wishes)
-        ? this.stripAccents(item.attributes.wishes.join(' ').toLowerCase())
-        : '';
-      const wishesAr = Array.isArray(item.wishesAr) ? item.wishesAr.join(' ') : '';
 
-      let offerScore = 0;
-      let seekScore = 0;
+      let score = 0;
 
-      for (const stem of frStems) {
-        if (titleNorm.includes(stem)) offerScore += 12;
-        else if (descNorm.includes(stem)) offerScore += 5;
-        if (wishesFr.includes(stem)) seekScore += 7;
+      if (isSpecificItemSearch) {
+        // Match ONLY what the listing actually IS (title / description whole-word match).
+        // Never match by broad category or by what the seller wishes to receive!
+        for (const frTerm of frTerms) {
+          if (this.matchesWholeWordFr(titleNorm, frTerm)) score += 15;
+          else if (this.matchesWholeWordFr(descNorm, frTerm)) score += 6;
+        }
+        for (const arTerm of arTerms) {
+          if (
+            this.matchesWholeWordAr(titleAr, arTerm) ||
+            this.matchesWholeWordAr(item.title || '', arTerm)
+          ) {
+            score += 15;
+          } else if (
+            this.matchesWholeWordAr(descAr, arTerm) ||
+            this.matchesWholeWordAr(item.description || '', arTerm)
+          ) {
+            score += 6;
+          }
+        }
+        if (score === 0) continue;
+      } else if (isCategoryOnlySearch) {
+        const targetCat = this.stripAccents((extracted.category || '').toLowerCase());
+        if (!targetCat || !catNorm.includes(targetCat)) continue;
+        score = 10;
+      } else {
+        // browse_nearby ("qu'est-ce qu'il y a près de moi ?")
+        score = 1;
       }
-      for (const arTerm of arTerms) {
-        if (titleAr.includes(arTerm) || (item.title || '').includes(arTerm)) offerScore += 12;
-        else if (descAr.includes(arTerm) || (item.description || '').includes(arTerm)) offerScore += 5;
-        if (wishesAr.includes(arTerm)) seekScore += 7;
-      }
-
-      if (
-        extracted.category &&
-        catNorm.includes(this.stripAccents(extracted.category.toLowerCase()))
-      ) {
-        offerScore += hasSearchTerms ? 3 : 8;
-      }
-
-      const keywordScore = Math.max(offerScore, seekScore);
-      if (hasSearchTerms && keywordScore === 0) continue;
 
       const itemCity = this.resolveCanonicalCity(item.city?.name || '');
       const sameCity =
         Boolean(effectiveCity) &&
         this.stripAccents(itemCity.toLowerCase()) ===
           this.stripAccents(effectiveCity.toLowerCase());
+
+      // For browse_nearby with a known city, restrict to that city
+      if (!isSpecificItemSearch && !isCategoryOnlySearch && effectiveCity && !sameCity) {
+        continue;
+      }
 
       let distanceKm: number | null = null;
       const itemLat = Number(item.attributes?.lat);
@@ -482,14 +623,10 @@ export class AiBarterAssistantService {
 
       scored.push({
         listing: item,
-        keywordScore,
+        keywordScore: score,
         sameCity,
         distanceKm,
-        matchType: !hasSearchTerms
-          ? 'nearby'
-          : offerScore >= seekScore
-            ? 'offers_item'
-            : 'seeks_item',
+        matchType: isSpecificItemSearch ? 'offers_item' : 'nearby',
       });
     }
 
@@ -556,27 +693,27 @@ export class AiBarterAssistantService {
     if (totalFound === 0) {
       if (lang === 'darija') {
         return queryLabel
-          ? `ما لقيت حتى إعلان ديال « ${queryLabel} » دابا${cityText ? ` فـ ${cityText}` : ''}. تقدر تزيد تنبيه فالـ Wishlist باش نعلموك غير يتحط شي عرض قريب ليك!`
-          : `ما كاين حتى إعلان مطابق دابا${cityText ? ` فـ ${cityText}` : ''}. جرّب كلمة أخرى ولا زيد تنبيه فالـ Wishlist!`;
+          ? `ما كاين حتى إعلان ديال « ${queryLabel} » فالتطبيق حالياً${cityText ? ` (لا فـ ${cityText} ولا فمدن أخرى)` : ''}. تقدر تزيد تنبيه فالـ Wishlist بضغطة وحدة باش نعلموك غير يتحط شي عرض!`
+          : `ما كاين حتى إعلان مطابق فالتطبيق دابا${cityText ? ` فـ ${cityText}` : ''}. جرّب تكتب اسم غرض آخر ولا زيد تنبيه فالـ Wishlist!`;
       }
       if (lang === 'ar') {
         return queryLabel
-          ? `لم أجد حالياً أي إعلان لـ « ${queryLabel} »${cityText ? ` في ${cityText}` : ''}. يمكنك إضافة تنبيه في قائمة الرغبات لإشعارك فور توفره بالقرب منك!`
-          : `لا توجد إعلانات مطابقة حالياً${cityText ? ` في ${cityText}` : ''}. جرّب بحثاً آخر أو أنشئ تنبيهاً في قائمة الرغبات.`;
+          ? `لا يوجد حالياً أي إعلان لـ « ${queryLabel} » في التطبيق${cityText ? ` (سواء في ${cityText} أو المدن الأخرى)` : ''}. يمكنك إنشاء تنبيه في قائمة الرغبات لإشعارك فور توفره!`
+          : `لا توجد إعلانات مطابقة حالياً${cityText ? ` في ${cityText}` : ''}. جرّب غرضاً آخر أو أنشئ تنبيهاً في قائمة الرغبات.`;
       }
       return queryLabel
-        ? `Je n’ai trouvé aucune annonce pour « ${queryLabel} » disponible${cityText ? ` à ${cityText}` : ''} pour le moment. Vous pouvez créer une alerte Wishlist en 1 clic pour être prévenu dès qu’elle est publiée près de vous !`
-        : `Aucune annonce correspondante trouvée${cityText ? ` à ${cityText}` : ''} pour l’instant. Essayez un autre objet ou créez une alerte Wishlist !`;
+        ? `Il n’y a aucune annonce « ${queryLabel} » disponible dans l’application pour le moment${cityText ? ` (ni à ${cityText} ni dans les autres villes)` : ''}. Créez une alerte Wishlist ci-dessous pour être notifié dès qu’elle est publiée !`
+        : `Aucune annonce correspondante trouvée${cityText ? ` à ${cityText}` : ''} pour l’instant.`;
     }
 
     if (effectiveCity && sameCityCount === 0) {
       if (lang === 'darija') {
-        return `ما لقيتش « ${queryLabel} » فـ ${cityText} بالضبط، ولكن هادو ${totalFound} عروض متوفرة فمدن قريبة فالمغرب تقدر تشوفهم:`;
+        return `ما كاينش « ${queryLabel} » فـ ${cityText} دابا، ولكن لقيت ليك ${totalFound} عرض متوفر فمدن أخرى فالمغرب:`;
       }
       if (lang === 'ar') {
-        return `لم أجد « ${queryLabel} » في ${cityText} حالياً، لكن إليك ${totalFound} إعلانات متاحة في مدن مغربية أخرى:`;
+        return `لا يوجد « ${queryLabel} » في ${cityText} حالياً، لكن وجدت ${totalFound} إعلان(ات) في مدن مغربية أخرى:`;
       }
-      return `Aucune annonce « ${queryLabel} » à ${cityText} même pour l’instant, mais voici ${totalFound} annonce(s) disponible(s) dans d’autres villes au Maroc :`;
+      return `Aucune annonce « ${queryLabel} » à ${cityText} même pour l’instant, mais voici ${totalFound} annonce(s) disponible(s) ailleurs au Maroc :`;
     }
 
     if (lang === 'darija') {
@@ -598,21 +735,21 @@ export class AiBarterAssistantService {
     const c = this.cityLabel(city || 'Meknès', lang);
     if (lang === 'darija') {
       return [
-        `بغيت نبدل مع شي كاسكيطة فـ ${c}`,
-        'واش كاين شي بيكالا ولا سبرديلة قريبة ليا؟',
+        `بغيت نبدل مع شي بيكالا فـ ${c}`,
+        'واش كاين شي كاسك ولا طابليط قريب ليا؟',
         'شنو كاين للإلكترونيات قريب مني؟',
       ];
     }
     if (lang === 'ar') {
       return [
-        `أريد مقايضة قبعة في ${c}`,
-        'هل توجد دراجة أو حذاء رياضي قريب مني؟',
+        `أريد مقايضة دراجة في ${c}`,
+        'هل توجد سماعات أو لوحة إلكترونية قريبة مني؟',
         'اعرض لي الإلكترونيات القريبة مني',
       ];
     }
     return [
-      `Je veux troquer avec une casquette à ${c}`,
-      'Montre-moi les vélos ou baskets proches de moi',
+      `Je cherche un vélo à troquer à ${c}`,
+      'Montre-moi les casques ou tablettes proches de moi',
       'Quels objets électroniques sont disponibles près de moi ?',
     ];
   }
