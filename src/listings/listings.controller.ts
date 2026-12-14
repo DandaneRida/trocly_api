@@ -14,16 +14,27 @@ import {
 } from '@nestjs/common';
 import { ListingsService } from './listings.service';
 import { ListingStatus } from './listing.entity';
-import { CreateListingDto, UpdateListingDto } from './dto/listing.dto';
+import { AiChatRequestDto, CreateListingDto, UpdateListingDto } from './dto/listing.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ContentModerationService } from '../common/content-moderation.service';
+import { AiBarterAssistantService } from './ai-barter-assistant.service';
 
 @Controller('listings')
 export class ListingsController {
   constructor(
     private listingsService: ListingsService,
     private moderationService: ContentModerationService,
+    private aiAssistantService: AiBarterAssistantService,
   ) {}
+
+  /**
+   * Conversational & Voice AI Barter Assistant (Darija, Arabic, French)
+   * POST /listings/ai-chat
+   */
+  @Post('ai-chat')
+  async aiChat(@Body() body: AiChatRequestDto) {
+    return this.aiAssistantService.chat(body);
+  }
 
   /**
    * Feature 1 - Live LLM Content & Image Moderation preview endpoint

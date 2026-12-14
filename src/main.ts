@@ -30,7 +30,7 @@ async function bootstrap() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader(
       'Permissions-Policy',
-      'camera=(self), geolocation=(self), microphone=()',
+      'camera=(self), geolocation=(self), microphone=(self)',
     );
     next();
   });

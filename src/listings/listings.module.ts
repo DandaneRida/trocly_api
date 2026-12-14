@@ -10,6 +10,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { TranslationService } from '../common/translation.service';
 import { ContentModerationService } from '../common/content-moderation.service';
 import { WishlistsModule } from '../wishlists/wishlists.module';
+import { AiBarterAssistantService } from './ai-barter-assistant.service';
 
 @Module({
   imports: [
@@ -18,8 +19,18 @@ import { WishlistsModule } from '../wishlists/wishlists.module';
     NotificationsModule,
     WishlistsModule,
   ],
-  providers: [ListingsService, TranslationService, ContentModerationService],
+  providers: [
+    ListingsService,
+    TranslationService,
+    ContentModerationService,
+    AiBarterAssistantService,
+  ],
   controllers: [ListingsController],
-  exports: [ListingsService, TranslationService, ContentModerationService],
+  exports: [
+    ListingsService,
+    TranslationService,
+    ContentModerationService,
+    AiBarterAssistantService,
+  ],
 })
 export class ListingsModule {}
