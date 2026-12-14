@@ -8,6 +8,7 @@ import { City } from '../cities/city.entity';
 import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { WishlistsModule } from '../wishlists/wishlists.module';
+import { AiBarterAssistantService } from './ai-barter-assistant.service';
 
 @Module({
   imports: [
@@ -16,8 +17,8 @@ import { WishlistsModule } from '../wishlists/wishlists.module';
     NotificationsModule,
     WishlistsModule,
   ],
-  providers: [ListingsService],
+  providers: [ListingsService, AiBarterAssistantService],
   controllers: [ListingsController],
-  exports: [ListingsService],
+  exports: [ListingsService, AiBarterAssistantService],
 })
 export class ListingsModule {}

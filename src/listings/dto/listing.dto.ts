@@ -118,3 +118,44 @@ export class UpdateListingDto {
   @IsObject()
   attributes?: Record<string, any>;
 }
+
+export class AiChatRequestDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  message?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(8000000)
+  audioBase64?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  audioMimeType?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  userCity?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  userCityId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  userLat?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  userLng?: number;
+
+  @IsOptional()
+  @IsArray()
+  history?: Array<{ role?: string; text?: string }>;
+}
