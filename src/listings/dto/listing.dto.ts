@@ -137,6 +137,16 @@ export class AiChatRequestDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(8000000)
+  imageBase64?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  imageMimeType?: string;
+
+  @IsOptional()
+  @IsString()
   @MaxLength(120)
   userCity?: string;
 

@@ -14,6 +14,9 @@ export interface ExtractedBarterIntent {
   keywordsAr: string[];
   offeredItem: string;
   category: string;
+  gender: 'femme' | 'homme' | 'enfant' | 'unisexe' | '';
+  size: string;
+  campus: string;
   requestedCity: string;
   nearMe: boolean;
   conversationalReply: string;
@@ -91,9 +94,12 @@ const STOP_WORDS = new Set([
   'objet', 'objets', 'annonce', 'annonces', 'ville', 'bghit', 'nbadel', 'ntroki',
   'ntrocki', 'm3a', 'chi', 'qrib', 'qriba', 'qrab', 'liya', 'lia', 'wach', 'kayn',
   'kayna', 'kaynin', 'dyal', 'dial', 'chno', 'ach', 'haja',
+  'femme', 'femmes', 'homme', 'hommes', 'enfant', 'enfants', 'unisexe', 'taille', 'pointure',
+  'campus', 'universite', 'faculte',
   'بغيت', 'نبدل', 'نتروكي', 'مع', 'شي', 'قريب', 'قريبة', 'قراب', 'ليا', 'مني', 'واش',
   'كاين', 'كاينة', 'كاينين', 'ديال', 'شنو', 'اش', 'حاجة', 'أريد', 'اريد', 'مقايضة',
   'تبادل', 'ابحث', 'أبحث', 'عن', 'في', 'ف', 'اعرض', 'لي', 'هل', 'توجد', 'يوجد', 'حدايا',
+  'نساء', 'نسائي', 'بنات', 'رجال', 'رجالي', 'أطفال', 'اطفال', 'مقاس', 'قياس', 'نمرة',
 ]);
 
 @Injectable()
@@ -258,6 +264,31 @@ export class AiBarterAssistantService {
       }
     }
 
+    let detectedGender: ExtractedBarterIntent['gender'] = '';
+    if (/(?:^|[^\p{L}])(femmes?|filles?|نساء|نسائي|نسائية|بنات|البنات|العيالات)(?:$|[^\p{L}])/iu.test(msg)) {
+      detectedGender = 'femme';
+    } else if (/(?:^|[^\p{L}])(hommes?|gar[çc]ons?|رجال|رجالي|رجالية|الرجال)(?:$|[^\p{L}])/iu.test(msg)) {
+      detectedGender = 'homme';
+    } else if (/(?:^|[^\p{L}])(enfants?|b[ée]b[ée]s?|أطفال|اطفال|الأطفال)(?:$|[^\p{L}])/iu.test(msg)) {
+      detectedGender = 'enfant';
+    }
+
+    let detectedSize = '';
+    const explicitSizeMatch = msg.match(/(?:taille|pointure|size|مقاس|قياس|نمرة)\s*[:=]?\s*(XXS|XS|S|M|L|XL|XXL|3XL|3[5-9]|4[0-6])\b/i);
+    const shoeOrMultiSizeMatch = msg.match(/\b(XXS|XS|XL|XXL|3XL|3[6-9]|4[0-5])\b/i);
+    if (explicitSizeMatch) {
+      detectedSize = explicitSizeMatch[1].toUpperCase();
+    } else if (shoeOrMultiSizeMatch) {
+      detectedSize = shoeOrMultiSizeMatch[1].toUpperCase();
+    }
+
+    let detectedCampus = '';
+    const campusMatch = msg.match(/\b(ensam|umi|usmba|um5|uh2|uca|encg|ensa|fst)\b|(لينسام|إنسام)/i);
+    if (campusMatch) {
+      const rawC = campusMatch[0].toUpperCase();
+      detectedCampus = rawC.includes('لينسام') || rawC.includes('إنسام') ? 'ENSAM' : rawC;
+    }
+
     const keywordsFr = new Set<string>();
     const keywordsAr = new Set<string>();
 
@@ -272,6 +303,7 @@ export class AiBarterAssistantService {
     }
 
     const rawTokens = msg
+      .replace(/\u0640/g, '')
       .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
       .split(/\s+/)
       .map((w) => w.trim())
@@ -281,6 +313,8 @@ export class AiBarterAssistantService {
       const lowerTok = tok.toLowerCase();
       const normTok = this.stripAccents(lowerTok);
       if (STOP_WORDS.has(lowerTok) || STOP_WORDS.has(normTok)) continue;
+      if (detectedSize && tok.toUpperCase() === detectedSize) continue;
+      if (detectedCampus && normTok.toUpperCase() === detectedCampus) continue;
       if (CITY_CENTERS[lowerTok] || CITY_CENTERS[normTok]) continue;
       if (/^f[a-z]{3,}$/.test(normTok) && CITY_CENTERS[normTok.slice(1)]) continue;
       if (/^ف[\u0600-\u06FF]{2,}$/.test(tok) && CITY_CENTERS[tok.slice(1)]) continue;
@@ -305,14 +339,19 @@ export class AiBarterAssistantService {
       /proche|pr[èe]s|autour|qrib|قريب|بالقرب|حدايا/i.test(msg) || Boolean(requestedCity);
 
     const hasKeywords = expanded.fr.length > 0 || expanded.ar.length > 0;
+    const hasFacetOnly = Boolean(detectedGender || detectedCampus);
+    if (!detectedCategory && detectedGender && !hasKeywords) {
+      detectedCategory = 'Vêtements';
+    }
     const isGreetingOrHelp =
       !hasKeywords &&
       !detectedCategory &&
+      !hasFacetOnly &&
       /^(salam|bonjour|salut|hello|مرحبا|السلام|كفاش|comment|aide|help)\b/i.test(msg);
 
     const intent: ExtractedBarterIntent['intent'] = hasKeywords
       ? 'search_item'
-      : detectedCategory
+      : detectedCategory || hasFacetOnly
         ? 'search_category'
         : isGreetingOrHelp
           ? 'general_help'
@@ -326,6 +365,9 @@ export class AiBarterAssistantService {
       keywordsAr: expanded.ar,
       offeredItem: '',
       category: detectedCategory,
+      gender: detectedGender,
+      size: detectedSize,
+      campus: detectedCampus,
       requestedCity,
       nearMe,
       conversationalReply: '',
@@ -353,23 +395,27 @@ export class AiBarterAssistantService {
 
     const systemInstruction = [
       'You are "Trocly AI", the precise barter search assistant for Trocly Morocco (100% item-for-item swapping, zero cash prices).',
-      'Users speak or write in Moroccan Darija (Arabic script OR Latin/Arabizi like "bghit ntroki m3a casquette"), Modern Standard Arabic, or French.',
+      'Users speak or write in Moroccan Darija (Arabic script OR Latin/Arabizi like "bghit ntroki m3a casquette"), Modern Standard Arabic, or French — and may also attach a PHOTO of an object they want to find/swap!',
       'If an audio clip is provided, transcribe accurately what the user said into "transcript".',
+      'If an image/photo is provided without text, set "transcript" to a short description in the user language (e.g. "📷 Recherche visuelle : baskets Nike"), set intent="search_item", and extract the exact item keywords from the photo!',
       'STRICT EXTRACTION RULES (avoid false positive search matches!):',
       '- "language": "darija" if Moroccan Darija (Arabic or Latin script), "ar" if Modern Standard Arabic, "fr" if French.',
       '- "intent":',
-      '  * "search_item" when the user asks for a SPECIFIC product/object (e.g. casquette, vélo, iPhone, casque, livre, baskets).',
-      '  * "search_category" ONLY when the user asks for a broad category without a specific object (e.g. "شنو كاين للإلكترونيات؟", "montre-moi les vêtements").',
+      '  * "search_item" when the user asks for (or sends a photo of) a SPECIFIC product/object (e.g. casquette, vélo, iPhone, casque, robe, baskets).',
+      '  * "search_category" ONLY when the user asks for a broad category/gender/campus without a specific object (e.g. "شنو كاين للإلكترونيات؟", "montre-moi les vêtements femme").',
       '  * "browse_nearby" ONLY when asking what is nearby without naming any object or category.',
       '  * "general_help" when greeting or asking how Trocly works.',
-      '- "keywordsFr": ONLY exact French nouns for the requested specific object (1 to 3 words max, singular, NO broad hypernyms, NO English words, NO neighboring items! Example: for "casquette"/"كاسكيطة"/"kaskita", output ONLY ["casquette"] — NEVER "casque", NEVER "vêtement", NEVER "cap", NEVER "chapeau"). Empty [] if intent is not "search_item".',
+      '- "keywordsFr": ONLY exact French nouns for the requested specific object (1 to 3 words max, singular, NO broad hypernyms, NO gender words like "femme"/"homme", NO size tokens, NO neighboring items! Example: for "robe femme taille M", output ONLY ["robe"]; for "casquette"/"كاسكيطة", output ONLY ["casquette"]). Empty [] if intent is not "search_item".',
       '- "keywordsAr": ONLY exact Arabic/Darija nouns for the requested specific object (e.g. ["كاسكيطة", "قبعة"]). Empty [] if intent is not "search_item".',
-      '- "offeredItem": item the user explicitly says they OWN and want to give away (e.g. "j\'ai un livre et je veux une casquette" -> offeredItem="livre", keywordsFr=["casquette"]). Empty "" if they only name what they want.',
-      '- "category": set ONLY when intent is "search_category" (one of "Vêtements"|"Électronique"|"Maison"|"Véhicules"|"Sport"|"Livres"|"Bricolage"), else "".',
+      '- "offeredItem": item the user explicitly says they OWN and want to give away, else "".',
+      '- "category": set ONLY when intent is "search_category" ("Vêtements"|"Électronique"|"Maison"|"Véhicules"|"Sport"|"Livres"|"Bricolage"), else "".',
+      '- "gender": "femme"|"homme"|"enfant"|"unisexe"|"" if the user specifies gender (e.g. "ديال الرجال"->"homme", "femme"->"femme").',
+      '- "size": clothing or shoe size if specified (e.g. "M", "L", "42"), else "".',
+      '- "campus": university/campus code if mentioned (e.g. "ENSAM", "UMI", "USMBA"), else "".',
       '- "requestedCity": canonical Moroccan city name ("Meknès","Fès","Rabat","Casablanca","Marrakech","Tanger","Agadir","Oujda","Kénitra","Tétouan") ONLY if explicitly mentioned by the user, else "".',
       '- "nearMe": true if user asks for items near them or names a city.',
       '- "conversationalReply": helpful 1-2 sentence reply in the user\'s language if intent is "general_help", else "".',
-      'Reply ONLY valid JSON: {"transcript":string,"language":"darija"|"ar"|"fr","intent":"search_item"|"search_category"|"browse_nearby"|"general_help","keywordsFr":string[],"keywordsAr":string[],"offeredItem":string,"category":string,"requestedCity":string,"nearMe":boolean,"conversationalReply":string}',
+      'Reply ONLY valid JSON: {"transcript":string,"language":"darija"|"ar"|"fr","intent":"search_item"|"search_category"|"browse_nearby"|"general_help","keywordsFr":string[],"keywordsAr":string[],"offeredItem":string,"category":string,"gender":string,"size":string,"campus":string,"requestedCity":string,"nearMe":boolean,"conversationalReply":string}',
     ].join('\n');
 
     const parts: any[] = [];
@@ -391,6 +437,16 @@ export class AiBarterAssistantService {
         inlineData: {
           mimeType: (dto.audioMimeType || 'audio/wav').trim(),
           data: cleanBase64,
+        },
+      });
+    }
+
+    if (dto.imageBase64) {
+      const cleanImg = dto.imageBase64.replace(/^data:image\/[^;]+;base64,/, '').trim();
+      parts.push({
+        inlineData: {
+          mimeType: (dto.imageMimeType || 'image/jpeg').trim(),
+          data: cleanImg,
         },
       });
     }
@@ -445,6 +501,12 @@ export class AiBarterAssistantService {
           : [];
         const expanded = this.expandStrictSynonyms(kFr, kAr);
 
+        const rawGender = String(p.gender || '').trim().toLowerCase();
+        const gender: ExtractedBarterIntent['gender'] =
+          rawGender === 'femme' || rawGender === 'homme' || rawGender === 'enfant' || rawGender === 'unisexe'
+            ? rawGender
+            : '';
+
         return {
           transcript: String(p.transcript || dto.message || '').trim(),
           language: lang,
@@ -453,6 +515,9 @@ export class AiBarterAssistantService {
           keywordsAr: expanded.ar,
           offeredItem: String(p.offeredItem || '').trim(),
           category: String(p.category || '').trim(),
+          gender,
+          size: String(p.size || '').trim().toUpperCase(),
+          campus: String(p.campus || '').trim().toUpperCase(),
           requestedCity: this.resolveCanonicalCity(String(p.requestedCity || '')),
           nearMe: Boolean(p.nearMe),
           conversationalReply: String(p.conversationalReply || '').trim(),
@@ -469,18 +534,19 @@ export class AiBarterAssistantService {
   async chat(dto: AiChatRequestDto) {
     const hasText = Boolean(dto?.message && dto.message.trim().length > 0);
     const hasAudio = Boolean(dto?.audioBase64 && dto.audioBase64.trim().length > 0);
+    const hasImage = Boolean(dto?.imageBase64 && dto.imageBase64.trim().length > 0);
 
-    if (!hasText && !hasAudio) {
+    if (!hasText && !hasAudio && !hasImage) {
       throw new BadRequestException(
-        'Veuillez envoyer un message texte ou un enregistrement vocal.',
+        'Veuillez envoyer un message texte, une photo ou un enregistrement vocal.',
       );
     }
 
     let extracted = await this.extractIntentWithGemini(dto);
     if (!extracted) {
-      if (hasAudio && !hasText) {
+      if ((hasAudio || hasImage) && !hasText) {
         throw new BadRequestException(
-          'La reconnaissance vocale IA est temporairement indisponible. Réessayez ou écrivez votre message.',
+          'L’analyse multimodale IA est temporairement indisponible. Réessayez ou écrivez votre message.',
         );
       }
       extracted = this.extractIntentFallback(dto.message || '');
@@ -542,7 +608,8 @@ export class AiBarterAssistantService {
       extracted.intent === 'search_item' || frTerms.length > 0 || arTerms.length > 0;
     const isCategoryOnlySearch =
       !isSpecificItemSearch &&
-      (extracted.intent === 'search_category' || Boolean(extracted.category));
+      (extracted.intent === 'search_category' ||
+        Boolean(extracted.category || extracted.gender || extracted.campus));
 
     const scored: Array<{
       listing: Listing;
@@ -584,11 +651,52 @@ export class AiBarterAssistantService {
         if (score === 0) continue;
       } else if (isCategoryOnlySearch) {
         const targetCat = this.stripAccents((extracted.category || '').toLowerCase());
-        if (!targetCat || !catNorm.includes(targetCat)) continue;
+        if (targetCat && !catNorm.includes(targetCat)) continue;
         score = 10;
       } else {
         // browse_nearby ("qu'est-ce qu'il y a près de moi ?")
         score = 1;
+      }
+
+      // Apply strict gender / size / campus facet filtering & boosting
+      const itemGender = String(item.attributes?.gender || '').trim().toLowerCase();
+      if (extracted.gender) {
+        if (itemGender && itemGender !== 'unisexe' && itemGender !== extracted.gender) {
+          continue;
+        }
+        const genderMatchesAttr = itemGender === extracted.gender || itemGender === 'unisexe';
+        const genderMatchesText = this.matchesWholeWordFr(
+          `${titleNorm} ${descNorm}`,
+          extracted.gender,
+        );
+        if (genderMatchesAttr) score += 8;
+        else if (genderMatchesText) score += 5;
+        else if (!isSpecificItemSearch) continue;
+      }
+
+      const itemSize = String(item.attributes?.size || '').trim().toUpperCase();
+      if (extracted.size) {
+        if (itemSize && itemSize !== extracted.size) {
+          continue;
+        }
+        if (
+          itemSize === extracted.size ||
+          this.matchesWholeWordFr(`${titleNorm} ${descNorm}`, extracted.size.toLowerCase())
+        ) {
+          score += 6;
+        }
+      }
+
+      const itemCampus = this.stripAccents(
+        `${item.attributes?.campus || ''} ${item.attributes?.neighborhood || ''}`.toLowerCase(),
+      );
+      if (extracted.campus) {
+        const cNeedle = this.stripAccents(extracted.campus.toLowerCase());
+        if (itemCampus.includes(cNeedle) || `${titleNorm} ${descNorm}`.includes(cNeedle)) {
+          score += 8;
+        } else if (!isSpecificItemSearch) {
+          continue;
+        }
       }
 
       const itemCity = this.resolveCanonicalCity(item.city?.name || '');

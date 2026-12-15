@@ -30,10 +30,25 @@ describe('AiBarterAssistantService (Darija / Arabic / French strict barter searc
       condition: 'comme_neuf',
       status: ListingStatus.ACTIVE,
       photos: [],
-      attributes: { wishes: ['Montre'] },
+      attributes: { wishes: ['Montre'], gender: 'femme', size: 'M', campus: 'ENSAM Meknès' },
       wishesAr: ['ساعة'],
       city: { id: 1, name: 'Meknès' },
       user: { id: 'u-2', displayName: 'Youssef' },
+    },
+    {
+      id: 'l-men-jacket',
+      title: 'Veste Nike sport',
+      titleAr: 'سترة نايك رجالية',
+      description: 'Taille XL',
+      descriptionAr: 'مقاس كبير',
+      category: 'Vêtements',
+      condition: 'bon',
+      status: ListingStatus.ACTIVE,
+      photos: [],
+      attributes: { wishes: ['Sac'], gender: 'homme', size: 'XL' },
+      wishesAr: ['حقيبة'],
+      city: { id: 1, name: 'Meknès' },
+      user: { id: 'u-9', displayName: 'Amine' },
     },
     {
       id: 'l-meknes-bike',
@@ -152,6 +167,31 @@ describe('AiBarterAssistantService (Darija / Arabic / French strict barter searc
     expect(res.listings).toHaveLength(2);
     expect(res.listings[0].id).toBe('cap-meknes');
     expect(res.listings[0].sameCity).toBe(true);
+  });
+
+  it('filters fashion listings by gender (Femme vs Homme) and size (M vs XL)', async () => {
+    const resFemme = await service.chat({
+      message: 'Je cherche une veste femme taille M à Meknès',
+      userCity: 'Meknès',
+    });
+    expect(resFemme.listings).toHaveLength(1);
+    expect(resFemme.listings[0].id).toBe('l-zara-jacket');
+
+    const resHomme = await service.chat({
+      message: 'بغيت سترة ديال الرجال مقاس XL',
+      userCity: 'Meknès',
+    });
+    expect(resHomme.listings).toHaveLength(1);
+    expect(resHomme.listings[0].id).toBe('l-men-jacket');
+  });
+
+  it('filters campus listings when user asks for ENSAM', async () => {
+    const resCampus = await service.chat({
+      message: 'شنو كاين فـ ENSAM مكناس؟',
+      userCity: 'Meknès',
+    });
+    expect(resCampus.listings.length).toBeGreaterThanOrEqual(1);
+    expect(resCampus.listings[0].id).toBe('l-zara-jacket');
   });
 
   it('rejects empty payload without message or audio', async () => {
