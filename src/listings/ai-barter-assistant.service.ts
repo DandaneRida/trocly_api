@@ -107,11 +107,11 @@ export class AiBarterAssistantService {
   private readonly logger = new Logger(AiBarterAssistantService.name);
 
   private readonly geminiModels = [
-    'gemini-flash-lite-latest',
     'gemini-flash-latest',
-    'gemini-2.5-flash-lite',
     'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
     'gemini-2.0-flash',
+    'gemini-flash-lite-latest',
   ];
 
   constructor(
@@ -465,7 +465,7 @@ export class AiBarterAssistantService {
               responseMimeType: 'application/json',
             },
           }),
-          signal: AbortSignal.timeout(14000),
+          signal: AbortSignal.timeout(25000),
         });
 
         if (!res.ok) {

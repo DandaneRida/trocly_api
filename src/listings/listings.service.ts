@@ -193,12 +193,15 @@ export class ListingsService implements OnModuleInit {
       : { titleAr: null, descriptionAr: null, wishesAr: null };
 
     // Pre-publication admin review: standard users wait for admin approval before appearing in public feed
+    // Direct publication by default after AI content & image safety moderation passes
+    // (drugs, weapons, explosives, cash sales, phone spam are blocked before saving).
+    // Admin only moderates user reports unless REQUIRE_ADMIN_APPROVAL=true.
     const isJest =
       process.env.JEST_WORKER_ID !== undefined &&
       /^\d+$/.test(process.env.JEST_WORKER_ID);
     const autoApprove =
+      process.env.REQUIRE_ADMIN_APPROVAL !== 'true' ||
       user.role === 'admin' ||
-      process.env.AUTO_APPROVE_LISTINGS === 'true' ||
       (isJest && process.env.ENFORCE_MODERATION !== 'true');
 
     const mergedAttributes: Record<string, any> = {

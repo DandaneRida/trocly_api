@@ -116,9 +116,11 @@ export class ContentModerationService {
    * Always uses generativelanguage.googleapis.com (works with both AIza... and AQ... AI Studio keys).
    */
   private readonly geminiModels = [
-    'gemini-2.5-flash-lite',
+    'gemini-flash-latest',
     'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
     'gemini-2.0-flash',
+    'gemini-flash-lite-latest',
   ];
 
   getActiveProviderName(): string {
