@@ -479,74 +479,91 @@ export class ContentModerationService {
     let lastErr = '';
     for (const model of this.geminiModels) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-      try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': geminiKey,
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  { text: prompt },
-                  { inlineData: { mimeType: prepared.mimeType, data: prepared.base64 } },
-                ],
-              },
-            ],
-            generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
-          }),
-          signal: AbortSignal.timeout(12000),
-        });
-        if (!res.ok) {
-          lastErr = `${model} HTTP ${res.status}`;
-          continue;
-        }
-        const data: any = await res.json();
-        const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const match = txt.match(/\{[\s\S]*\}/);
-        if (!match) continue;
-        const p = JSON.parse(match[0]);
-
-        if (p.safe === false) {
-          throw new BadRequestException({
-            statusCode: 400,
-            error: 'IMAGE_BLOCKED_BY_AI_MODERATION',
-            moderationCategory: 'illegal_or_harmful',
-            message: `Image refusée par la modération IA : ${p.reasonFr || 'contenu interdit'}`,
-            messageAr: `تم رفض الصورة: ${p.reasonAr || 'محتوى ممنوع'}`,
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': geminiKey,
+            },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: prompt },
+                    { inlineData: { mimeType: prepared.mimeType, data: prepared.base64 } },
+                  ],
+                },
+              ],
+              generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+            }),
+            signal: AbortSignal.timeout(18000),
           });
-        }
+          if (res.status === 503 || res.status === 429) {
+            lastErr = `${model} HTTP ${res.status}`;
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 700));
+              continue;
+            }
+            break;
+          }
+          if (!res.ok) {
+            lastErr = `${model} HTTP ${res.status}`;
+            break;
+          }
+          const data: any = await res.json();
+          const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const match = txt.match(/\{[\s\S]*\}/);
+          if (!match) break;
+          const p = JSON.parse(match[0]);
 
-        const categories = ['Vêtements', 'Électronique', 'Maison', 'Véhicules', 'Sport', 'Livres', 'Bricolage'];
-        const conditions = ['neuf', 'comme_neuf', 'tres_bon', 'bon', 'use'];
-        return {
-          title: String(p.title || '').slice(0, 80),
-          titleAr: String(p.titleAr || ''),
-          category: categories.includes(p.category) ? p.category : 'Maison',
-          condition: conditions.includes(p.condition) ? p.condition : 'bon',
-          description: String(p.description || ''),
-          descriptionAr: String(p.descriptionAr || ''),
-          brand: String(p.brand || ''),
-          suggestedWishes: Array.isArray(p.suggestedWishes)
-            ? p.suggestedWishes.map((w: any) => String(w)).filter(Boolean).slice(0, 3)
-            : [],
-          provider: `gemini-vision:${model}`,
-        };
-      } catch (err: any) {
-        if (err instanceof BadRequestException) throw err;
-        lastErr = `${model} ${err?.message || err}`;
+          if (p.safe === false) {
+            throw new BadRequestException({
+              statusCode: 400,
+              error: 'IMAGE_BLOCKED_BY_AI_MODERATION',
+              moderationCategory: 'illegal_or_harmful',
+              message: `Image refusée par la modération IA : ${p.reasonFr || 'contenu interdit'}`,
+              messageAr: `تم رفض الصورة: ${p.reasonAr || 'محتوى ممنوع'}`,
+            });
+          }
+
+          const categories = ['Vêtements', 'Électronique', 'Maison', 'Véhicules', 'Sport', 'Livres', 'Bricolage'];
+          const conditions = ['neuf', 'comme_neuf', 'tres_bon', 'bon', 'use'];
+          return {
+            title: String(p.title || '').slice(0, 80),
+            titleAr: String(p.titleAr || ''),
+            category: categories.includes(p.category) ? p.category : 'Maison',
+            condition: conditions.includes(p.condition) ? p.condition : 'bon',
+            description: String(p.description || ''),
+            descriptionAr: String(p.descriptionAr || ''),
+            brand: String(p.brand || ''),
+            suggestedWishes: Array.isArray(p.suggestedWishes)
+              ? p.suggestedWishes.map((w: any) => String(w)).filter(Boolean).slice(0, 3)
+              : [],
+            provider: `gemini-vision:${model}`,
+          };
+        } catch (err: any) {
+          if (err instanceof BadRequestException) throw err;
+          lastErr = `${model} ${err?.message || err}`;
+          break;
+        }
       }
     }
 
-    throw new BadRequestException({
-      statusCode: 400,
-      error: 'AI_AUTOFILL_FAILED',
-      message: `Analyse IA indisponible pour le moment (${lastErr}).`,
-      messageAr: 'تحليل الذكاء الاصطناعي غير متاح حالياً.',
-    });
+    this.logger.warn(`[AI AUTOFILL FALLBACK] All Gemini vision models failed (${lastErr}); returning neutral draft.`);
+    return {
+      title: 'Article à troquer',
+      titleAr: 'غرض للمقايضة',
+      category: 'Maison',
+      condition: 'tres_bon',
+      description: 'Article en très bon état, disponible pour un échange équitable en main propre sur Trocly.',
+      descriptionAr: 'غرض بحالة جيدة جداً، متاح للمقايضة العادلة يداً بيد عبر تروكلي.',
+      brand: '',
+      suggestedWishes: ['Électronique ou accessoire tech', 'Équipement sport / loisirs', 'Objet maison utile'],
+      provider: 'fallback-local',
+    };
   }
 
   async evaluateImageUrl(imageUrl: string, contextText = ''): Promise<ModerationVerdict> {
