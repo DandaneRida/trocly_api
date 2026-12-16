@@ -279,6 +279,62 @@ async function runSeed() {
       wishes: ['Outillage main', 'Étagère métal', 'Lampe atelier'],
       marque: 'Bosch',
     },
+    {
+      owner: '+212661100202',
+      cityId: 4,
+      title: 'Sac à main cuir camel Femme Zara',
+      description:
+        'Sac bandoulière femme en excellent état, porté 2 fois. Idéal pour sorties ou bureau.',
+      category: 'Vêtements',
+      condition: 'comme_neuf',
+      photos: [
+        'https://images.unsplash.com/photo-1584917865442-de89df76afd3?w=800&auto=format&fit=crop',
+      ],
+      wishes: ['Parfum femme', 'Lunettes de soleil', 'Robe chic'],
+      marque: 'Zara',
+    },
+    {
+      owner: '+212661100201',
+      cityId: 3,
+      title: 'Montre classique Homme bracelet cuir',
+      description:
+        'Montre homme élégante avec bracelet en cuir véritable et verre sans rayure.',
+      category: 'Vêtements',
+      condition: 'tres_bon',
+      photos: [
+        'https://images.unsplash.com/photo-1524592094714-0f0654e20314?w=800&auto=format&fit=crop',
+      ],
+      wishes: ['Sneakers 42', 'Casque Bluetooth', 'Veste homme'],
+      marque: 'Fossil',
+    },
+    {
+      owner: '+212661100203',
+      cityId: 2,
+      title: 'Trottinette électrique Xiaomi M365',
+      description:
+        'Autonomie 25 km, pneus en très bon état, chargeur d’origine inclus. Parfaite pour déplacements en ville.',
+      category: 'Véhicules',
+      condition: 'tres_bon',
+      photos: [
+        'https://images.unsplash.com/photo-1558981806-ec527fa84c39?w=800&auto=format&fit=crop',
+      ],
+      wishes: ['PC portable', 'Vélo VTT', 'Console PS4'],
+      marque: 'Xiaomi',
+    },
+    {
+      owner: '+212661100204',
+      cityId: 5,
+      title: 'Machine à café Nespresso Essenza Mini',
+      description:
+        'Compacte, chauffe en 25 secondes, détartrée récemment. Idéale cuisine ou studio.',
+      category: 'Maison',
+      condition: 'comme_neuf',
+      photos: [
+        'https://images.unsplash.com/photo-1517668808822-9ebb02f2a0e6?w=800&auto=format&fit=crop',
+      ],
+      wishes: ['Mixeur / Blender', 'Lampe de bureau', 'Livres'],
+      marque: 'Nespresso',
+    },
   ];
 
   let insertedCount = 0;
